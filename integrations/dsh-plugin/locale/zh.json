@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent 桌宠状态",
+    "description": "把会话状态（只有事件类型和会话 ID）发给本机 Agent 桌宠。"
+  }
+}

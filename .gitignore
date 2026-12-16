@@ -1,0 +1,40 @@
+# 构建产物
+bin/
+bin-dev/
+obj/
+*.exe
+*.dll
+*.pdb
+*.zip
+*.tmp
+
+# 运行时数据：设置、日志、聊天记录、备份（不应公开）
+settings*.json
+history*.json
+*.log
+*.bak
+*.dafeiyu.bak
+logs/
+
+# 密钥与凭证
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+.credentials*
+credentials*
+
+# Node
+node_modules/
+*.tgz
+
+# 编辑器 / 系统
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# 截图（含角色素材）不公开
+docs/screenshots/

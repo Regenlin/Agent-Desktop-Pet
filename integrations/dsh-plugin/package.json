@@ -1,0 +1,21 @@
+{
+  "name": "agent-desktop-pet",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Forwards DeepSeek Harness session state (kind + session id only) to the local Agent desktop pet.",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

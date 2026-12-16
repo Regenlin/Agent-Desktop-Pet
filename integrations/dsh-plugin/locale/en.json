@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent desktop pet status",
+    "description": "Sends session state (event kind and session id only) to the local Agent desktop pet."
+  }
+}

@@ -1,0 +1,86 @@
+﻿date and ai（第二版）使用说明
+================================
+
+桌面上会出现四个角色：Claude、Codex、DeepSeek、Gemini（Antigravity 和 Gemini 共用一个角色）。
+电脑里开着哪个 AI 应用，对应的角色就会出现；应用关掉，角色就离开。
+她们会散步、互相打招呼、去看桌面图标；你可以用鼠标拎起来，拎着快速左右晃几下她会晕（蚊香眼+绕头星星）。
+接好状态以后，角色会显示“思考中…”“敲代码中…”“完成啦！”等状态。
+
+需要：Windows 10 或 11（自带 .NET Framework 4.8，不用另外装）。
+
+
+一、启动
+--------
+1. 把整个压缩包解压到任意文件夹（不要只拿出 exe，素材文件夹要和 exe 放在一起）。
+2. 双击 AgentDesktopPet.exe（这就是 date and ai 的主程序）。
+   - Windows 可能提示“已保护你的电脑”：点“更多信息”→“仍要运行”。
+3. 右下角托盘会出现图标，右键托盘图标能改设置、退出。
+   右键角色 →“行动模式”可以单独设置她（原地待命 / 到处走动 / 跟随鼠标），
+   “预览动作”可以让她演示各种动作。
+
+没有开对应的 AI 应用时，桌面上不会有角色。
+想先看看效果：托盘菜单 →“模拟召唤”可以先叫出角色来看看，“收起全部模拟角色”收回。
+
+
+二、接入状态（可选）
+--------------------
+不接也能用，只是角色不会显示“工作中/完成”等状态。
+在解压后的文件夹里，按住 Shift 右键空白处 →“在终端中打开”，然后运行：
+
+  .\AgentPetSetup.exe install claude codex deepseek
+
+只用其中几个就只写那几个，比如：.\AgentPetSetup.exe install claude
+
+- Claude（Claude 桌面版 / Claude Code）：自动生效，不用重启。
+- Codex：打开 Codex 应用 → 设置 → Hooks，审核并信任新加的条目。
+- DeepSeek Harness：装好后重启一次 DSH。
+- Gemini 桌面版没有状态接口，只会散步和待机。
+
+查看接入情况：  .\AgentPetSetup.exe status
+取消接入：      .\AgentPetSetup.exe uninstall claude codex deepseek
+
+安装时会先把原配置文件备份成“原文件名.agentpet-backup-时间”，只添加桌宠自己的条目，
+你原来的配置不会被删。取消接入也只删除桌宠自己的条目。
+
+
+三、对话框（第二版新增）
+--------------------------
+托盘右键“打开对话框”或按 Ctrl+Alt+Space（被占用时改用 Ctrl+Alt+P，以托盘菜单上写的为准）。
+写“@角色 消息”发给指定的 Agent，比如：@Codex 帮我看看这个文件夹里有什么
+  可用：@Claude @Codex @DeepSeek @Gemini @Antigravity。输入 @ 会弹出补全。
+  Enter 发送，Shift+Enter 换行。
+打完“@名字 ”，她会做出疑问或惊讶的动作；回答会出现在她头顶的气泡里，她边说边动嘴，像面对面说话。
+对话框里会显示“Codex 回答完毕”，点“查看回复”能看全文。
+Agent 要运行命令或改文件时，会弹出“允许这一次 / 拒绝”。权限跟着各 Agent 自己的设置走。
+没装、没登录、不支持的 Agent 会直接写明原因，不会悄悄丢消息：
+- Claude：要先在终端运行一次 claude auth login（对话框会给出完整命令）。
+- Codex：需要已登录的 Codex 桌面版。
+- DeepSeek：需要在 DeepSeek Harness 桌面版里登录 DeepSeek 账号（或存好 API key）。
+- Gemini 桌面版：暂不支持下达任务，可以用 @Antigravity。
+- Antigravity：需要装 Antigravity CLI（agy）并登录过。
+对话记录只存在本机 %APPDATA%\AgentDesktopPet\chat，“清除记录”可以删掉。
+
+接入 Antigravity 状态：.\AgentPetSetup.exe install antigravity，然后重启 Antigravity。
+Antigravity 里的模型还能调用 pet_react 工具让角色挥手、欢呼（有次数限制）。
+用 Claude 模型时由 Claude 角色来显示，用 GPT 模型时由 Codex 角色来显示。
+这时 Gemini 会在魔术烟雾里闪现到那个角色身边，播召唤动画，然后在旁边打 call 监工、喊“快点做快点做”。
+用 Gemini 模型时 Gemini 自己干活。
+
+好久没任务时：某个角色 60 分钟没收到你的消息、而且正空闲，会在对话框里 @你 问还有没有新任务，
+头顶也冒同一句。托盘右键“好久没任务时让角色来问我”可以改成 30 分钟、1/2/4 小时或关闭。
+
+
+四、隐私
+--------
+- 桌宠不读屏幕、不截图、不读你在各 AI 应用里的聊天内容，自己也不联网。
+- 状态接入只传“哪个应用、什么事件、模型名、会话编号、时间”这几样，只在本机传给桌宠。
+- 对话框里的消息只发给你 @ 的那个 Agent 本身，记录只存在本机。
+- “趴在输入框上”只读取输入框的位置；判断你在不在打字只看窗口在不在前台、有没有按键，
+  另外只看 Enter 有没有按下（表示消息发出去了，她就爬出来），不读你打的内容，也不装键盘钩子。
+
+
+五、设置和卸载
+--------------
+- 设置和日志在：%APPDATA%\AgentDesktopPet\
+- 卸载：先运行 .\AgentPetSetup.exe uninstall claude codex deepseek antigravity（如果接入过），
+  退出桌宠，然后删除解压的文件夹、%APPDATA%\AgentDesktopPet 和 %USERPROFILE%\.agentpet。
