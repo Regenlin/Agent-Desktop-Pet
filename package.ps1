@@ -19,7 +19,7 @@ robocopy (Join-Path $PSScriptRoot 'integrations\dsh-plugin') $plug /E /XF *.test
 # Runtime assets: manifest + per-character frames. Skipped: gifs, previews, build records, notes.
 foreach ($folder in '角色动作素材_v4', '角色动作素材_v5_第二阶段增补', '角色拖拽反馈_v2', '角色摇晕反馈_v1') {
     $src = Join-Path $root $folder; $dst = Join-Path $stage $folder
-    robocopy $src $dst /E /XD '制作记录' '预览' 'effects' /XF *.gif *.md *.html *.mp4 *.webm spritesheet.png '导出检查.json' '完整关键帧.png' /NFL /NDL /NJH /NJS /NP | Out-Null
+    robocopy $src $dst /E /XD '制作记录' '预览' 'effects' /XF *.gif *.md *.html *.mp4 *.webm *.cs spritesheet.png '导出检查.json' '完整关键帧.png' /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "copy failed: $folder" }
 }
 
