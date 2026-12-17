@@ -35,7 +35,7 @@ namespace AgentPet.App
             {
                 Dock = DockStyle.Top, AutoSize = false, Height = 250, Padding = new Padding(12, 10, 12, 4),
                 Text = "默认情况下角色只读取图标位置、走过去看看，不会碰任何图标。在这里勾选后：\r\n"
-                     + "• 移动：角色可以把勾选的图标沿同一行推到旁边 1–2 格的空位。每次移动前都会记下原位置，"
+                     + "• 移动：角色可以把勾选的图标沿同一行推到旁边 1–2 格的空位。（提示：桌面右键 → 查看 里取消“将图标与网格对齐”，才能看到图标跟着她的手连续移动；开着网格时会一格一格地跳。）每次移动前都会记下原位置，"
                      + "托盘菜单“桌面图标操作 → 恢复被挪动的图标”可以一键放回（如果你后来自己又挪过，会先问你）。\r\n"
                      + "• 打开：角色走过去双击它（等于你双击它）。能勾的只有快捷方式、文件夹和图片 / 文档 / 音乐 / 视频这类“看的”文件，"
                      + "程序、脚本、安装包、压缩包勾不了。默认每次都先举手问你；勾了“不用问”的，你让她去打开时直接打开。\r\n"
@@ -83,7 +83,7 @@ namespace AgentPet.App
             var notes = new List<string>();
             if (snap.Error != null) notes.Add("读不到桌面（" + snap.Error + "），现在没法选图标。");
             if (snap.AutoArrange) notes.Add("桌面开着“自动排列图标”，移动会被拒绝（桌面右键 → 查看 里可以关掉）。");
-            if (snap.SnapToGrid) notes.Add("桌面开着“将图标与网格对齐”，推的时候图标会一格一格地跳。");
+            if (snap.SnapToGrid) notes.Add("桌面开着“将图标与网格对齐”：推的时候图标会一格一格地跳。想看到图标跟着她的手连续移动，在桌面右键 → 查看 里取消“将图标与网格对齐”。");
             if (Screen.AllScreens.Length > 1) notes.Add("有多块屏幕：角色只在图标所在的那块屏幕里推它，不会推到另一块屏幕。");
             if (_icons.Any(i => (i.ParsingName ?? "").IndexOf("OneDrive", StringComparison.OrdinalIgnoreCase) >= 0))
                 notes.Add("桌面在 OneDrive 里：图标位置只在本机生效，其他电脑不受影响。");

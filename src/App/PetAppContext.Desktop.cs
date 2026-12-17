@@ -542,6 +542,7 @@ namespace AgentPet.App
                 m.DropDownItems.Add(auto);
             }
             if (active) m.DropDownItems.Add(BuildReturnMenu());
+            if (active || Ops.ChaosOn(_deviceId)) m.DropDownItems.Add(new ToolStripMenuItem("提示：桌面右键 → 查看 → 取消“将图标与网格对齐”，推的时候图标才会连续移动") { Enabled = false });
             var chaosOn = Ops.ChaosOn(_deviceId);
             m.DropDownItems.Add(new ToolStripMenuItem(chaosOn ? "乾坤大挪移：开（点这里关闭）" : "乾坤大挪移（乱推所有图标）…", null, (s, e) => ToggleChaos()) { Checked = chaosOn, ForeColor = chaosOn ? System.Drawing.Color.Firebrick : System.Drawing.SystemColors.ControlText });
             m.DropDownItems.Add(new ToolStripSeparator());
