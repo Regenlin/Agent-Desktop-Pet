@@ -34,13 +34,21 @@ namespace AgentPet.Core
         public List<DesktopGrant> Grants { get; set; }
         /// <summary>Idle pets may push an icon they are allowed to move by themselves (off: only when you ask).</summary>
         public bool PushAutonomous { get; set; }
-        /// <summary>Share of autonomous icon visits that become a push (when PushAutonomous is on).</summary>
+        /// <summary>自由活动, second half: idle pets may open, by themselves, an item ticked "打开时不用问" (never anything else).</summary>
+        public bool OpenAutonomous { get; set; }
+        /// <summary>Share of autonomous icon visits that become a push or an open (自由活动).</summary>
         public double PushShare { get; set; }
+        /// <summary>At most one autonomous open per this many minutes (a window popping up is the most intrusive thing she does).</summary>
+        public int OpenCooldownMinutes { get; set; }
+
+        /// <summary>自由活动 is on (either half).</summary>
+        public bool FreeRoam { get { return PushAutonomous || OpenAutonomous; } }
 
         public DesktopOpsSettings()
         {
             Grants = new List<DesktopGrant>();
             PushShare = 0.25;
+            OpenCooldownMinutes = 30;
         }
 
         public DesktopGrant GrantFor(string path)
@@ -59,11 +67,12 @@ namespace AgentPet.Core
             foreach (var g in Grants)
             {
                 if (!g.Open) g.AutoOpen = false;
-                if (g.Open && !DesktopGate.IsShortcut(g.Path)) { g.Open = false; g.AutoOpen = false; }
+                if (g.Open && !DesktopGate.CanOpen(g.Path)) { g.Open = false; g.AutoOpen = false; }
             }
             Grants.RemoveAll(g => !(g.Move || g.Open));
             if (PushShare < 0 || PushShare > 1 || double.IsNaN(PushShare)) PushShare = 0.25;
-            if (!Consented) PushAutonomous = false;
+            if (OpenCooldownMinutes < 5 || OpenCooldownMinutes > 1440) OpenCooldownMinutes = 30;
+            if (!Consented) { PushAutonomous = false; OpenAutonomous = false; }
         }
     }
 
@@ -110,10 +119,17 @@ namespace AgentPet.Core
                 return Allow(op, g.Path);
             }
             // Open
-            if (!g.Open) return Deny("这个快捷方式没有授权打开");
-            if (!IsShortcut(g.Path)) return Deny("只能打开快捷方式（.lnk / .url）");
-            if (who == OpInitiator.Model) return Deny("模型不能打开程序");
-            if (g.AutoOpen && who == OpInitiator.User) return Allow(op, g.Path);
+            if (!g.Open) return Deny("这个图标没有授权打开");
+            if (!CanOpen(g.Path)) return Deny("这种文件不能让角色打开（程序、脚本、安装包等）");
+            if (who == OpInitiator.Model) return Deny("模型不能打开任何东西");
+            if (who == OpInitiator.Autonomous)
+            {
+                // 自由活动: only items ticked "不用问", never an ask card out of the blue.
+                if (!s.OpenAutonomous) return Deny("自由活动里没有允许自己打开");
+                if (!g.AutoOpen) return Deny("自己去打开只限勾了“打开时不用问”的");
+                return Allow(op, g.Path);
+            }
+            if (g.AutoOpen) return Allow(op, g.Path);
             return new GateResult { Verdict = GateVerdict.Ask, Reason = "打开前需要你确认" };
         }
 
@@ -132,7 +148,33 @@ namespace AgentPet.Core
             s.Consented = false;
             s.DeviceId = null;
             s.PushAutonomous = false;
+            s.OpenAutonomous = false;
             if (s.Grants != null) s.Grants.Clear();
+        }
+
+        /// <summary>Kinds of file a pet may open: things to look at (pictures, documents, music, video), never programs or scripts.</summary>
+        public static readonly string[] ViewableExtensions =
+        {
+            ".txt", ".md", ".log", ".pdf", ".rtf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".odt", ".ods", ".odp",
+            ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".heic", ".svg", ".psd",
+            ".mp3", ".wav", ".flac", ".m4a", ".ogg", ".mid", ".midi", ".mp4", ".mkv", ".mov", ".avi", ".webm", ".wmv",
+        };
+
+        /// <summary>
+        /// May be opened at all (still needs the per-item grant): .lnk / .url shortcuts, folders and viewable files.
+        /// Programs, scripts, installers, archives, macro documents and shell objects (Recycle Bin…) never.
+        /// </summary>
+        public static bool CanOpen(string path)
+        {
+            if (string.IsNullOrEmpty(path) || path.StartsWith("::") || path.IndexOf(':', 2) >= 0) return false;
+            if (IsShortcut(path)) return true;
+            try
+            {
+                if (System.IO.Directory.Exists(path)) return true;
+                var ext = System.IO.Path.GetExtension(path);
+                return ViewableExtensions.Any(e => string.Equals(e, ext, StringComparison.OrdinalIgnoreCase));
+            }
+            catch (ArgumentException) { return false; }
         }
 
         public static bool IsShortcut(string path)

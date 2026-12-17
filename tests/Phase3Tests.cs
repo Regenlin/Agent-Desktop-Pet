@@ -68,18 +68,51 @@ namespace AgentPet.Tests
             Assert.Equal(GateVerdict.Ask, DesktopGate.Check(ops, Dev, DesktopOp.Open, LnkA, OpInitiator.User).Verdict, "asks every time");
             Assert.Equal(GateVerdict.Allow, DesktopGate.Confirmed(ops, Dev, LnkA).Verdict, "your 允许 on the card");
             Assert.Equal(GateVerdict.Allow, DesktopGate.Check(ops, Dev, DesktopOp.Open, LnkB, OpInitiator.User).Verdict, "this one opens without asking");
-            Assert.Equal(GateVerdict.Ask, DesktopGate.Check(ops, Dev, DesktopOp.Open, LnkB, OpInitiator.Autonomous).Verdict, "not on her own initiative");
+            Assert.Equal(GateVerdict.Deny, DesktopGate.Check(ops, Dev, DesktopOp.Open, LnkB, OpInitiator.Autonomous).Verdict, "not on her own initiative without 自由活动");
             Assert.Equal(GateVerdict.Deny, DesktopGate.Check(ops, Dev, DesktopOp.Open, LnkB, OpInitiator.Model).Verdict, "a model can never open");
             Assert.Equal(GateVerdict.Deny, DesktopGate.Check(ops, Dev, DesktopOp.Move, LnkB, OpInitiator.User).Verdict, "open-only: can't move");
         }
 
-        public static void TestOnlyShortcutsCanBeOpened()
+        public static void TestFreeRoamOpensOnlyNoAskItemsAndNeverForAModel()
         {
-            var ops = Granted(new DesktopGrant { Path = Txt, Name = "notes", Open = true, AutoOpen = true, Move = true });
-            ops.Normalize();
-            var g = ops.GrantFor(Txt);
-            Assert.True(g != null && g.Move && !g.Open && !g.AutoOpen, "a plain file keeps only the move grant");
-            Assert.Equal(GateVerdict.Deny, DesktopGate.Check(ops, Dev, DesktopOp.Open, Txt, OpInitiator.User).Verdict, "never opened");
+            var ops = Granted(new DesktopGrant { Path = LnkA, Name = "Claude", Open = true, Move = true },
+                              new DesktopGrant { Path = LnkB, Name = "Codex", Open = true, AutoOpen = true });
+            ops.OpenAutonomous = true;
+            Assert.Equal(GateVerdict.Allow, DesktopGate.Check(ops, Dev, DesktopOp.Open, LnkB, OpInitiator.Autonomous).Verdict, "自由活动: opens a 不用问 item by herself");
+            Assert.Equal(GateVerdict.Deny, DesktopGate.Check(ops, Dev, DesktopOp.Open, LnkA, OpInitiator.Autonomous).Verdict, "an ask-first item: never by herself (no surprise cards)");
+            Assert.Equal(GateVerdict.Deny, DesktopGate.Check(ops, Dev, DesktopOp.Open, LnkB, OpInitiator.Model).Verdict, "still never for a model");
+            Assert.Equal(GateVerdict.Deny, DesktopGate.Check(ops, Dev, DesktopOp.Move, LnkA, OpInitiator.Autonomous).Verdict, "opening on her own doesn't mean pushing on her own");
+            ops.PushAutonomous = true;
+            Assert.True(ops.FreeRoam, "either half switches 自由活动 on");
+            Assert.Equal(GateVerdict.Allow, DesktopGate.Check(ops, Dev, DesktopOp.Move, LnkA, OpInitiator.Autonomous).Verdict, "push half");
+            DesktopGate.RevokeAll(ops);
+            Assert.True(!ops.FreeRoam, "revoke switches it off");
+            var fresh = new DesktopOpsSettings { OpenAutonomous = true, PushAutonomous = true };
+            fresh.Normalize();
+            Assert.True(!fresh.FreeRoam, "never on without consent");
+        }
+
+        public static void TestFoldersAndViewableFilesCanBeOpenedProgramsNever()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "agentpet-open-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                Assert.True(DesktopGate.CanOpen(dir), "folder");
+                foreach (var ok in new[] { Txt, @"C:\x\photo.JPG", @"C:\x\a.pdf", @"C:\x\song.mp3", @"C:\x\clip.mp4", LnkA, @"C:\x\site.url" })
+                    Assert.True(DesktopGate.CanOpen(ok), ok);
+                foreach (var no in new[] { @"C:\x\setup.exe", @"C:\x\run.bat", @"C:\x\a.cmd", @"C:\x\s.ps1", @"C:\x\v.vbs", @"C:\x\j.js", @"C:\x\i.msi",
+                                           @"C:\x\a.zip", @"C:\x\m.docm", @"C:\x\r.reg", @"C:\x\s.scr", @"::{645FF040-5081-101B-9F08-00AA002F954E}", @"C:\x\a.txt:evil.exe" })
+                    Assert.True(!DesktopGate.CanOpen(no), no);
+                var ops = Granted(new DesktopGrant { Path = Txt, Name = "notes", Open = true, AutoOpen = true, Move = true },
+                                  new DesktopGrant { Path = @"C:\x\setup.exe", Name = "setup", Open = true, Move = true });
+                ops.Normalize();
+                Assert.True(ops.GrantFor(Txt).Open && ops.GrantFor(Txt).AutoOpen, "a text file may be opened");
+                var exe = ops.GrantFor(@"C:\x\setup.exe");
+                Assert.True(exe != null && exe.Move && !exe.Open, "a program keeps only the move grant");
+                Assert.Equal(GateVerdict.Deny, DesktopGate.Check(ops, Dev, DesktopOp.Open, @"C:\x\setup.exe", OpInitiator.User).Verdict, "never opened");
+            }
+            finally { try { Directory.Delete(dir); } catch (Exception) { } }
         }
 
         public static void TestRevokeStopsEverythingAtOnce()

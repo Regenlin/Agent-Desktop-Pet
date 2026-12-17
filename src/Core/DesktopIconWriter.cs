@@ -103,15 +103,15 @@ namespace AgentPet.Core
             }
         }
 
-        /// <summary>Opens the shortcut file itself (Windows follows it); never builds a command line. Null = ok, else the error.</summary>
+        /// <summary>Opens the item itself the way a double-click would (shortcut, folder, viewable file); never builds a command line. Null = ok, else the error.</summary>
         public static string Open(DesktopTicket ticket, string path)
         {
             if (ticket == null || ticket.Op != DesktopOp.Open || !string.Equals(ticket.Path, path, StringComparison.OrdinalIgnoreCase))
                 return "没有这次打开的授权";
-            if (!DesktopGate.IsShortcut(path)) return "只能打开快捷方式";
+            if (!DesktopGate.CanOpen(path)) return "这种文件不能打开";
             System.Threading.Interlocked.Increment(ref Attempts);
             if (TestOpen != null) return TestOpen(path);
-            if (!File.Exists(path)) return "快捷方式文件不存在了";
+            if (!File.Exists(path) && !Directory.Exists(path)) return "文件不存在了";
             try
             {
                 using (Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })) { }

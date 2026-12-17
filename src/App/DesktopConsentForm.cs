@@ -33,12 +33,14 @@ namespace AgentPet.App
 
             var intro = new Label
             {
-                Dock = DockStyle.Top, AutoSize = false, Height = 190, Padding = new Padding(12, 10, 12, 4),
+                Dock = DockStyle.Top, AutoSize = false, Height = 250, Padding = new Padding(12, 10, 12, 4),
                 Text = "默认情况下角色只读取图标位置、走过去看看，不会碰任何图标。在这里勾选后：\r\n"
                      + "• 移动：角色可以把勾选的图标沿同一行推到旁边 1–2 格的空位。每次移动前都会记下原位置，"
                      + "托盘菜单“桌面图标操作 → 恢复被挪动的图标”可以一键放回（如果你后来自己又挪过，会先问你）。\r\n"
-                     + "• 打开：角色走过去双击这个快捷方式（等于你双击它），只会打开快捷方式本身，不会改它的目标或参数。"
-                     + "默认每次都先举手问你；只有勾了“不用问”的那一个，才会在你从菜单让她去打开时直接打开。\r\n"
+                     + "• 打开：角色走过去双击它（等于你双击它）。能勾的只有快捷方式、文件夹和图片 / 文档 / 音乐 / 视频这类“看的”文件，"
+                     + "程序、脚本、安装包、压缩包勾不了。默认每次都先举手问你；勾了“不用问”的，你让她去打开时直接打开。\r\n"
+                     + "• 自由活动（下面单独勾选）：她们空闲时会自己从这张名单里挑一个，推一推“可以移动”的，"
+                     + "或者打开勾了“不用问”的看一看（自己去打开最多 30 分钟一次）；没勾“不用问”的她不会自己去开。\r\n"
                      + "• 不会做：删除图标、改快捷方式、动没勾选的图标、操作其他程序的窗口。模型生成的计划不能打开任何程序，"
                      + "也不能绕过这里的勾选。\r\n"
                      + "• 随时撤销：托盘菜单“桌面图标操作 → 立即撤销全部桌面操作权限”，撤销后正在进行的操作马上停止，"
@@ -46,7 +48,7 @@ namespace AgentPet.App
             };
 
             _icons = snap.Icons.Where(i => !string.IsNullOrEmpty(i.ParsingName))
-                .OrderBy(i => DesktopGate.IsShortcut(i.ParsingName) ? 0 : 1).ThenBy(i => i.Name).ToList();
+                .OrderBy(i => DesktopGate.IsShortcut(i.ParsingName) ? 0 : DesktopGate.CanOpen(i.ParsingName) ? 1 : 2).ThenBy(i => i.Name).ToList();
             _grid = new DataGridView
             {
                 Dock = DockStyle.Fill, AllowUserToAddRows = false, AllowUserToDeleteRows = false, RowHeadersVisible = false,
@@ -56,16 +58,16 @@ namespace AgentPet.App
             _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "桌面图标", ReadOnly = true, FillWeight = 46 });
             _grid.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "可以移动", FillWeight = 18 });
             _grid.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "可以打开（先问我）", FillWeight = 22 });
-            _grid.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "打开时不用问", FillWeight = 18 });
+            _grid.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "打开时不用问（自由活动可自己开）", FillWeight = 18 });
             foreach (var icon in _icons)
             {
                 var g = active ? ops.GrantFor(icon.ParsingName) : null;
                 int row = _grid.Rows.Add(icon.Name, g != null && g.Move, g != null && g.Open, g != null && g.AutoOpen);
-                if (!DesktopGate.IsShortcut(icon.ParsingName))
+                if (!DesktopGate.CanOpen(icon.ParsingName))
                 {
                     _grid.Rows[row].Cells[2].ReadOnly = true; _grid.Rows[row].Cells[3].ReadOnly = true;
                     _grid.Rows[row].Cells[2].Style.BackColor = _grid.Rows[row].Cells[3].Style.BackColor = SystemColors.Control;
-                    _grid.Rows[row].Cells[0].ToolTipText = "不是快捷方式，只能授权移动";
+                    _grid.Rows[row].Cells[0].ToolTipText = "程序、脚本、压缩包等不能让角色打开，只能授权移动";
                 }
             }
             _grid.CurrentCellDirtyStateChanged += (s, e) => { if (_grid.IsCurrentCellDirty) _grid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
@@ -87,7 +89,7 @@ namespace AgentPet.App
             if (ops.Consented && !active) notes.Add("之前的授权来自另一台设备或旧设置，已失效；这里需要重新勾选确认。");
             var noteLabel = new Label { Dock = DockStyle.Bottom, AutoSize = false, Height = notes.Count == 0 ? 0 : 22 * notes.Count + 8, Padding = new Padding(12, 4, 12, 0), ForeColor = Color.SaddleBrown, Text = string.Join("\r\n", notes) };
 
-            _auto = new CheckBox { Text = "空闲时角色可以自己去推勾了“可以移动”的图标（不勾：只在你从菜单让她推时才推）", AutoSize = true, Checked = active && ops.PushAutonomous, Margin = new Padding(12, 6, 6, 2) };
+            _auto = new CheckBox { Text = "自由活动：空闲时角色自己从名单里挑图标推一推、打开看看（不勾：只在你从菜单让她做时才做）", AutoSize = true, Checked = active && ops.FreeRoam, Margin = new Padding(12, 6, 6, 2) };
             _agree = new CheckBox { Text = "我已了解上面的说明，在这台电脑上授权勾选的操作", AutoSize = true, Margin = new Padding(12, 2, 6, 6), Font = new Font(Font, FontStyle.Bold) };
             _ok = new Button { Text = "确认授权", AutoSize = true, Enabled = false, DialogResult = DialogResult.OK };
             var cancel = new Button { Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel };
@@ -129,6 +131,7 @@ namespace AgentPet.App
             ops.DeviceId = grants.Count > 0 ? _deviceId : null;
             ops.ConsentUtc = DateTime.UtcNow;
             ops.PushAutonomous = grants.Any(g => g.Move) && _auto.Checked;
+            ops.OpenAutonomous = grants.Any(g => g.AutoOpen) && _auto.Checked;
         }
     }
 }

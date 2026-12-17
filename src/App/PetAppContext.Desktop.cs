@@ -267,7 +267,12 @@ namespace AgentPet.App
             var snap = DesktopIcons.Read();
             if (snap.Error != null || !snap.Icons.Any(i => string.Equals(i.ParsingName, path, StringComparison.OrdinalIgnoreCase))) { Log.Info("open refused: shortcut gone"); return false; }
             var err = DesktopIconWriter.Open(gate.Ticket, path);
-            Log.Info("open " + (err == null ? "ok" : "failed: " + err));
+            Log.Info("open " + (err == null ? "ok" : "failed: " + err) + (who == OpInitiator.Autonomous ? " (free roam)" : ""));
+            if (err == null && who == OpInitiator.Autonomous)
+            {
+                _lastFreeOpenUtc = DateTime.UtcNow;
+                pet.Say(LookLines[_rng.Next(LookLines.Length)], Now, 3000);
+            }
             return err == null;
         }
 
@@ -276,6 +281,49 @@ namespace AgentPet.App
             var g = Ops.GrantFor(path);
             if (g != null && !string.IsNullOrEmpty(g.Name)) return g.Name;
             try { return Path.GetFileNameWithoutExtension(path); } catch (ArgumentException) { return "快捷方式"; }
+        }
+
+        // ---------------- 自由活动 ----------------
+        private DateTime _lastFreeOpenUtc = DateTime.MinValue;
+        private static readonly string[] LookLines = { "我看看里面有什么～", "打开看一眼！", "嘿嘿，偷偷看一下", "这个我好奇很久了", "看看看～" };
+
+        /// <summary>
+        /// 自由活动: an idle pet picks one item from YOUR whitelist and pushes it (if it may be moved) or opens it
+        /// (only if ticked "打开时不用问", at most once per OpenCooldownMinutes). Every choice still goes through the gate.
+        /// </summary>
+        private bool TryFreeRoam(PetWindow pet, string why)
+        {
+            if (!Ops.FreeRoam || DesktopOpsPaused) return false;
+            var choices = new List<KeyValuePair<DesktopOp, string>>();
+            bool openReady = DateTime.UtcNow - _lastFreeOpenUtc >= TimeSpan.FromMinutes(Ops.OpenCooldownMinutes);
+            foreach (var g in Ops.Grants)
+            {
+                if (g.Move && DesktopGate.Check(Ops, _deviceId, DesktopOp.Move, g.Path, OpInitiator.Autonomous).Verdict == GateVerdict.Allow)
+                    choices.Add(new KeyValuePair<DesktopOp, string>(DesktopOp.Move, g.Path));
+                if (openReady && DesktopGate.Check(Ops, _deviceId, DesktopOp.Open, g.Path, OpInitiator.Autonomous).Verdict == GateVerdict.Allow)
+                    choices.Add(new KeyValuePair<DesktopOp, string>(DesktopOp.Open, g.Path));
+            }
+            // Someone else is already on it: leave that item alone.
+            choices.RemoveAll(c => _pets.Values.Any(p => p != pet && p.OnIconTrip && string.Equals(p.IconTripTarget, c.Value, StringComparison.OrdinalIgnoreCase)));
+            for (int tries = 0; tries < 3 && choices.Count > 0; tries++)
+            {
+                var c = choices[_rng.Next(choices.Count)];
+                choices.Remove(c);
+                string no;
+                bool ok = c.Key == DesktopOp.Move ? TryIconPush(pet, c.Value, OpInitiator.Autonomous, why, out no) : TryIconOpen(pet, c.Value, OpInitiator.Autonomous, out no);
+                if (ok) { Log.Info("free roam " + pet.Instance.AgentType + ": " + (c.Key == DesktopOp.Move ? "push" : "open")); return true; }
+                if (_settings.TraceEvents) Log.Info("free roam skipped " + (c.Key == DesktopOp.Move ? "push" : "open") + ": " + no);
+            }
+            return false;
+        }
+
+        private void ToggleFreeRoam()
+        {
+            bool on = !Ops.FreeRoam;
+            Ops.PushAutonomous = on && Ops.CountMove > 0;
+            Ops.OpenAutonomous = on && Ops.Grants.Any(g => g.AutoOpen);
+            SaveSettings();
+            Log.Info("free roam " + (on ? "on" : "off"));
         }
 
         // ---------------- restore ----------------
@@ -355,9 +403,9 @@ namespace AgentPet.App
             m.DropDownItems.Add(new ToolStripMenuItem(active ? "修改授权…" : "授权移动 / 打开指定图标…", null, (s, e) => OpenDesktopConsent()));
             var revoke = new ToolStripMenuItem("立即撤销全部桌面操作权限", null, (s, e) => RevokeDesktopOps()) { Enabled = Ops.Consented || Ops.Grants.Count > 0 };
             m.DropDownItems.Add(revoke);
-            if (active && Ops.CountMove > 0)
+            if (active && (Ops.CountMove > 0 || Ops.Grants.Any(g => g.AutoOpen)))
             {
-                var auto = new ToolStripMenuItem("空闲时角色可以自己推已授权的图标", null, (s, e) => { Ops.PushAutonomous = !Ops.PushAutonomous; SaveSettings(); }) { Checked = Ops.PushAutonomous };
+                var auto = new ToolStripMenuItem("自由活动（自己推一推、打开勾了“不用问”的看看）", null, (s, e) => ToggleFreeRoam()) { Checked = Ops.FreeRoam };
                 m.DropDownItems.Add(auto);
             }
             m.DropDownItems.Add(new ToolStripSeparator());

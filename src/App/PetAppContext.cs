@@ -1214,13 +1214,8 @@ namespace AgentPet.App
         private bool TryIconTrip(PetWindow pet, string why)
         {
             if (!_settings.IconInteractionsEnabled || MotionReduced || _settings.PauseAll || !pet.CanTrip) return false;
-            // Phase 3: some autonomous visits become a push, only for an icon you allowed pets to push on their own.
-            if (why != "menu" && why != "model" && Ops.PushAutonomous && _rng.NextDouble() < Ops.PushShare)
-            {
-                string no;
-                if (TryIconPush(pet, null, OpInitiator.Autonomous, why, out no)) return true;
-                if (_settings.TraceEvents) Log.Info("autonomous push skipped: " + no);
-            }
+            // Phase 3, 自由活动: some autonomous visits become a push or an open of an item from your whitelist.
+            if (why != "menu" && why != "model" && Ops.FreeRoam && _rng.NextDouble() < Ops.PushShare && TryFreeRoam(pet, why)) return true;
             var snap = DesktopIcons.Read();
             if (snap.Error != null) { TripSkip(pet, "desktop not readable (" + snap.Error + ")"); return false; }
             if (!snap.IconsVisible) { TripSkip(pet, "desktop icons hidden"); return false; }
