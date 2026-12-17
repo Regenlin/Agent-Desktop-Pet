@@ -1,6 +1,6 @@
 ﻿# Builds the shareable package: programs + runtime assets only (no settings, logs, backups, build records or previews).
 # Phase 2 gets its own package; the phase-1 folder and zip next to it are left untouched.
-param([string]$OutDir = (Join-Path (Split-Path $PSScriptRoot) '分享包'))
+param([string]$OutDir = (Join-Path (Split-Path $PSScriptRoot) '分享包'), [string]$BinDir = (Join-Path $PSScriptRoot 'bin'))
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $name = 'date and ai'
@@ -9,7 +9,7 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
 foreach ($exe in 'AgentDesktopPet.exe', 'AgentPetHook.exe', 'AgentPetSetup.exe', 'AgentPetMcp.exe', 'AgentPetTaskHost.exe') {
-    Copy-Item (Join-Path $PSScriptRoot "bin\$exe") $stage
+    Copy-Item (Join-Path $BinDir $exe) $stage
 }
 
 # DeepSeek Harness plugin (the setup looks for integrations\dsh-plugin next to it)
