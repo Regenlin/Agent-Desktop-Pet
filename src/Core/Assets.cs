@@ -43,6 +43,8 @@ namespace AgentPet.Core
         public int SheetColumns, SheetRows;
         public IconAnchor IconAnchor;     // only icon_* animations
         public DragPersonality Personality;   // only drag_* animations (optional)
+        /// <summary>v7 icon actions: where the hands meet the (separately drawn) icon, in 512 px frame space; null if none.</summary>
+        public double[] TargetPoint;
 
         public int FrameCount { get { return FrameFiles.Count; } }
         public int TotalDurationMs
@@ -259,6 +261,8 @@ namespace AgentPet.Core
                     MaxSwing = Json.Num(pers, "maxSwing", 0),
                     Sensitivity = Json.Num(pers, "dragSensitivity", 0),
                 };
+            var tp = Json.Obj(j, "targetPoint");
+            if (tp != null && tp.ContainsKey("x") && tp.ContainsKey("y")) a.TargetPoint = new[] { Json.Num(tp, "x", 0), Json.Num(tp, "y", 0) };
             var ia = Json.Obj(j, "iconAnchor");
             if (ia != null)
             {

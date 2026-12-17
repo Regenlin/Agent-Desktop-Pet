@@ -127,8 +127,29 @@ namespace AgentPet.Core
         /// <summary>Quota warnings also @ you in the chat dialog (not only the bubble).</summary>
         public bool UsageAlertsInDialog { get; set; }
 
+        // ---------------- phase 3 ----------------
+        /// <summary>Desktop icon operations (move / open). Default and after any upgrade: read-only, nothing granted.</summary>
+        public DesktopOpsSettings DesktopOps { get; set; }
+        /// <summary>Model-written idle banter (off by default; only the connection the user picked; see AutoTalk).</summary>
+        public bool ModelTalkEnabled { get; set; }
+        /// <summary>"claude" or "codex" (the agent CLI used for banter, in a separate tool-less one-shot run). Empty = none chosen.</summary>
+        public string ModelTalkProvider { get; set; }
+        /// <summary>Model id passed to that CLI; empty = the provider default (Claude: haiku).</summary>
+        public string ModelTalkModel { get; set; }
+        /// <summary>At most one model call per this many minutes.</summary>
+        public int ModelTalkMinutes { get; set; }
+        /// <summary>At most this many model calls per day (local time).</summary>
+        public int ModelTalkDailyCap { get; set; }
+        public int ModelTalkTimeoutSeconds { get; set; }
+        /// <summary>"全部暂停": no walking, visits, pair scenes, idle chatter, model calls or desktop operations.</summary>
+        public bool PauseAll { get; set; }
+        /// <summary>Hide the pets while a full-screen app (game, video, slideshow) is in front.</summary>
+        public bool HideInFullscreen { get; set; }
+        /// <summary>Copies of settings.json kept in the backups folder (one per start, newest kept).</summary>
+        public int SettingsBackups { get; set; }
+
         /// <summary>Scalar defaults live here so fields missing from a loaded file keep them.</summary>
-        public const int CurrentVersion = 6;
+        public const int CurrentVersion = 7;
 
         public PetSettings()
         {
@@ -169,6 +190,14 @@ namespace AgentPet.Core
             UsageWarnPercent = 80;
             DeepSeekLowBalance = 5;
             UsageAlertsInDialog = true;
+            DesktopOps = new DesktopOpsSettings();
+            ModelTalkProvider = "";
+            ModelTalkModel = "";
+            ModelTalkMinutes = 15;
+            ModelTalkDailyCap = 24;
+            ModelTalkTimeoutSeconds = 120;
+            HideInFullscreen = true;
+            SettingsBackups = 10;
         }
 
         public static PetSettings CreateDefault()
@@ -257,6 +286,24 @@ namespace AgentPet.Core
                         if (!ModelRoleMap.Any(x => x != null && string.Equals(x.Prefix, r.Prefix, StringComparison.OrdinalIgnoreCase))) ModelRoleMap.Add(r);
                 Version = 6;
             }
+            if (Version < 7)
+            {
+                // v7 (phase 3): desktop operations and model banter are new and start switched off; an older file can
+                // never carry a desktop grant in.
+                DesktopOps = new DesktopOpsSettings();
+                ModelTalkEnabled = false;
+                HideInFullscreen = d.HideInFullscreen;
+                Version = 7;
+            }
+            if (DesktopOps == null) DesktopOps = new DesktopOpsSettings();
+            DesktopOps.Normalize();
+            if (ModelTalkProvider == null) ModelTalkProvider = "";
+            if (ModelTalkModel == null) ModelTalkModel = "";
+            if (!AutoTalk.IsProvider(ModelTalkProvider)) { ModelTalkProvider = ""; ModelTalkEnabled = false; }
+            if (ModelTalkMinutes < 3 || ModelTalkMinutes > 24 * 60) ModelTalkMinutes = d.ModelTalkMinutes;
+            if (ModelTalkDailyCap < 1 || ModelTalkDailyCap > 500) ModelTalkDailyCap = d.ModelTalkDailyCap;
+            if (ModelTalkTimeoutSeconds < 20 || ModelTalkTimeoutSeconds > 600) ModelTalkTimeoutSeconds = d.ModelTalkTimeoutSeconds;
+            if (SettingsBackups < 0 || SettingsBackups > 100) SettingsBackups = d.SettingsBackups;
             if (ChatNudgeMinutes < 0) ChatNudgeMinutes = 0;
             if (UsageReportMinutes < 0) UsageReportMinutes = 0;
             if (UsageWarnPercent < 10 || UsageWarnPercent > 99) UsageWarnPercent = d.UsageWarnPercent;

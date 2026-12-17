@@ -62,6 +62,7 @@ namespace AgentPet.App
                         int rt, rb, t, b;
                         if (ContentRows(matchOf, out rt, out rb) && ContentRows(files[0], out t, out b)) fit = SizeFit.Compute(rt, rb, t, b);
                     }
+                    lock (_fits) _fits[key] = fit;
                     frames = new Bitmap[files.Length];
                     for (int i = 0; i < files.Length; i++) frames[i] = LoadScaled(files[i], px, fit);
                 }
@@ -73,6 +74,32 @@ namespace AgentPet.App
                 lock (_doneLock) _done.Enqueue(new KeyValuePair<string, Bitmap[]>(key, frames));
             });
             return null;
+        }
+
+        private readonly Dictionary<string, SizeFit> _fits = new Dictionary<string, SizeFit>();
+
+        /// <summary>The size fit used for this animation once decoded (identity before, or when none was needed).</summary>
+        public SizeFit FitOf(AnimationInfo anim, int px)
+        {
+            SizeFit f;
+            lock (_fits) if (_fits.TryGetValue(KeyOf(anim, px), out f)) return f;
+            return new SizeFit { Scale = 1 };
+        }
+
+        /// <summary>Same fit, computed now if the frames aren't decoded yet (reads two PNG headers' worth of rows).</summary>
+        public SizeFit FitNow(AnimationInfo anim, int px)
+        {
+            SizeFit f;
+            lock (_fits) if (_fits.TryGetValue(KeyOf(anim, px), out f)) return f;
+            f = new SizeFit { Scale = 1 };
+            try
+            {
+                int rt, rb, t, b;
+                if (anim.MatchSizeOf != null && anim.FrameFiles.Count > 0 && ContentRows(anim.MatchSizeOf, out rt, out rb) && ContentRows(anim.FrameFiles[0], out t, out b))
+                    f = SizeFit.Compute(rt, rb, t, b);
+            }
+            catch (Exception) { }
+            return f;
         }
 
         public Bitmap GetStill(CharacterInfo c, int px)

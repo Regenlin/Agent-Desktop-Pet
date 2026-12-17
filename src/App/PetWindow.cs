@@ -451,6 +451,8 @@ namespace AgentPet.App
             bool still = _overlay != null ? _overlayStill : _useStill;
             long shownElapsed = _overlay != null ? nowMs - _overlayStartMs : elapsed;
             bool loopShown = true;
+            // Icon actions: place / ask / double-click play once and hold their last frame.
+            if (_trip != null && _trip.Posing && shown == _overlay && _overlay != null) loopShown = _overlay.Loop;
             long talkStart; bool talkLoop;
             var talk = TalkAnimAt(nowMs, out talkStart, out talkLoop);
             if (talk != null) { shown = talk; still = false; shownElapsed = nowMs - talkStart; loopShown = talkLoop; }
@@ -556,7 +558,7 @@ namespace AgentPet.App
                 {
                     // Icon on the pet's left, or a social gesture aimed at a partner on the left: the whole frame is
                     // mirrored (as the asset notes allow). idle_look is never mirrored as a substitute for turning.
-                    bool mirror = (_trip != null && _trip.Posing && shown == _trip.PoseAnim && _trip.Mirror)
+                    bool mirror = (_trip != null && _trip.Posing && _trip.Mirror && shown == _overlay)
                         || (_overlayMirror && shown == _overlay);
                     if (mirror)
                     {
@@ -1330,7 +1332,7 @@ namespace AgentPet.App
 
         private void UpdateChatter(long nowMs)
         {
-            if (!_settings.IdleChatEnabled || Status != PetStatus.Running || _dragging || !Visible || IsClosing) { _nextChatMs = -1; return; }
+            if (!_settings.IdleChatEnabled || _settings.PauseAll || Status != PetStatus.Running || _dragging || !Visible || IsClosing) { _nextChatMs = -1; return; }
             if (_nextChatMs < 0) { _nextChatMs = nowMs + 20000 + _rngFacing.Next(40000); return; }   // 20–60 s
             if (nowMs < _nextChatMs) return;
             _nextChatMs = nowMs + 20000 + _rngFacing.Next(40000);
@@ -1549,26 +1551,47 @@ namespace AgentPet.App
             }
         }
 
-        /// <summary>Plays a short pair-interaction script over the current status. Waiting / Error never get one.</summary>
-        // ---------------- icon visits (stage 4) ----------------
+        // ---------------- icon visits (stage 4) and icon operations (phase 3) ----------------
+        private const int PhasePose = 0, PhasePush = 1, PhasePlace = 2, PhaseAsk = 3, PhaseClick = 4;
+
         private class IconTrip
         {
+            public IconTripKind Kind = IconTripKind.Visit;
             public string Target;          // desktop item path (identity)
             public IntRect Icon;           // where the icon was when the trip started
             public bool Mirror;
-            public AnimationInfo PoseAnim;
+            public AnimationInfo PoseAnim; // visit: inspect / lean; push: push_icon; open: click_icon
             public bool Posing;
             public long PoseUntilMs;
+            public int Phase;
+            public long PhaseStartMs;
+            public PushPlan Push;
+            public AnimationInfo PlaceAnim, AskAnim;
+            public double PushX;
+            public long LastStepMs, LastMoveMs;
+            public bool NeedAsk, ClickFired, ClickOk;
+            public int Answer;             // 0 waiting, 1 allowed, -1 refused
         }
 
         private IconTrip _trip;
         /// <summary>Asks the app to start an icon visit for this pet; returns true if it did.</summary>
         public Func<PetWindow, bool> IconTripRequest;
         public event Action<PetWindow, string> IconTripEnded;
+        /// <summary>During a push: move the real icon to this view x now. False = stop (refused / failed).</summary>
+        public Func<PetWindow, int, bool> IconPushStep;
+        /// <summary>She arrived to open a shortcut that needs your OK: show the ask card (answer with AnswerAsk).</summary>
+        public event Action<PetWindow> IconAskNeeded;
+        /// <summary>The double-click lands: open the shortcut now (the app re-checks the permission). False = failed.</summary>
+        public Func<PetWindow, bool> IconOpenNow;
 
         public bool OnIconTrip { get { return _trip != null; } }
+        public IconTripKind IconTripKind { get { return _trip == null ? IconTripKind.Visit : _trip.Kind; } }
         public string IconTripTarget { get { return _trip == null ? null : _trip.Target; } }
         public IntRect IconTripIcon { get { return _trip == null ? null : _trip.Icon; } }
+        /// <summary>Pushing: the icon is expected to move, so the 1 s "still in place" check must skip it.</summary>
+        public bool IconMovingNow { get { return _trip != null && _trip.Kind == IconTripKind.Push && _trip.Posing; } }
+        public bool AnsweredYes { get { return _trip != null && _trip.Answer > 0; } }
+        public bool AskingNow { get { return _trip != null && _trip.Posing && _trip.Phase == PhaseAsk && _trip.Answer == 0; } }
 
         /// <summary>Icon visits are allowed while idle or right after finishing a task.</summary>
         public bool CanTrip
@@ -1584,16 +1607,47 @@ namespace AgentPet.App
         /// <summary>Walks to the spot computed from the pose's iconAnchor, then plays the pose. Nothing touches the icon.</summary>
         public bool StartIconTrip(string target, IntRect icon, IconSpot spot, AnimationInfo pose, IntRect area, long nowMs)
         {
-            if (!CanTrip || _trip != null || pose == null) return false;
+            if (pose == null) return false;
+            return BeginTripWalk(new IconTrip { Target = target, Icon = icon, Mirror = spot.Mirror, PoseAnim = pose }, spot, area, nowMs);
+        }
+
+        /// <summary>Walks to the icon's edge, then pushes it along (the app moves the real icon step by step) and pats it in place.</summary>
+        public bool StartIconPush(string target, IntRect icon, PushPlan plan, AnimationInfo push, AnimationInfo place, IntRect area, long nowMs)
+        {
+            if (push == null || plan == null) return false;
+            var t = new IconTrip { Kind = IconTripKind.Push, Target = target, Icon = icon, Mirror = plan.Dir < 0, PoseAnim = push, PlaceAnim = place, Push = plan };
+            if (place != null) _cache.TryGet(place, _charPx);
+            return BeginTripWalk(t, plan.Start, area, nowMs);
+        }
+
+        /// <summary>Walks to the shortcut; asks first if needed (ask_permission + the app's card), then double-clicks it.</summary>
+        public bool StartIconOpen(string target, IntRect icon, IconSpot spot, AnimationInfo click, AnimationInfo ask, bool needAsk, IntRect area, long nowMs)
+        {
+            if (click == null) return false;
+            var t = new IconTrip { Kind = IconTripKind.Open, Target = target, Icon = icon, Mirror = spot.Mirror, PoseAnim = click, AskAnim = ask, NeedAsk = needAsk };
+            if (ask != null) _cache.TryGet(ask, _charPx);
+            return BeginTripWalk(t, spot, area, nowMs);
+        }
+
+        /// <summary>Your answer on the ask card.</summary>
+        public void AnswerAsk(bool allow)
+        {
+            if (_trip != null && _trip.Phase == PhaseAsk && _trip.Answer == 0) _trip.Answer = allow ? 1 : -1;
+        }
+
+        private bool BeginTripWalk(IconTrip trip, IconSpot spot, IntRect area, long nowMs)
+        {
+            if (!CanTrip || _trip != null) return false;
             StopWalk(nowMs, false);
-            _trip = new IconTrip { Target = target, Icon = icon, Mirror = spot.Mirror, PoseAnim = pose };
-            _cache.TryGet(pose, _charPx);
+            _trip = trip;
+            _cache.TryGet(trip.PoseAnim, _charPx);
             // The window may hang past the work-area edge (only its transparent margin): let the walk reach the spot.
             _walkArea = new IntRect(area.X - Width, area.Y - Height, area.Width + 2 * Width, area.Height + 2 * Height);
             _walkTX = spot.X; _walkTY = spot.Y;
             int dir = Walker.Facing(_walkTX - Left, _walkTY - Top, _lastWalkDir != 0 ? _lastWalkDir : 1);
             if (WalkAnim(dir) == null) { _trip = null; return false; }
             _forcedWalk = true;
+            if (Math.Abs(_walkTX - Left) < 2 && Math.Abs(_walkTY - Top) < 2) { BeginPose(nowMs); return true; }   // already there
             StartWalk(nowMs, dir);
             if (!_walking) { _trip = null; return false; }
             return true;
@@ -1602,19 +1656,122 @@ namespace AgentPet.App
         private void BeginPose(long nowMs)
         {
             _trip.Posing = true;
-            _trip.PoseUntilMs = nowMs + 4800 + _rngFacing.Next(2400);   // 2–3 loops of the 2.4 s pose
-            _overlay = Ready(_trip.PoseAnim) ? _trip.PoseAnim : null;
+            _trip.PhaseStartMs = nowMs;
             _overlayStill = false;
             _overlayStartMs = nowMs;
-            Say(Lines.Pick(LineKind.IconLook, Character.Id), nowMs, 2400);
             _lastFrameIndex = -1;
+            if (_trip.Kind == IconTripKind.Push)
+            {
+                _trip.Phase = PhasePush;
+                _trip.PushX = Left;
+                _trip.LastMoveMs = nowMs;
+                _trip.LastStepMs = 0;
+                _overlay = Ready(_trip.PoseAnim) ? _trip.PoseAnim : null;
+                Say(PushLines[_rngFacing.Next(PushLines.Length)], nowMs, 2200);
+                return;
+            }
+            if (_trip.Kind == IconTripKind.Open)
+            {
+                if (_trip.NeedAsk) { EnterPhase(PhaseAsk, _trip.AskAnim, nowMs); var h = IconAskNeeded; if (h != null) h(this); }
+                else EnterPhase(PhaseClick, _trip.PoseAnim, nowMs);
+                return;
+            }
+            _trip.Phase = PhasePose;
+            _trip.PoseUntilMs = nowMs + 4800 + _rngFacing.Next(2400);   // 2–3 loops of the 2.4 s pose
+            _overlay = Ready(_trip.PoseAnim) ? _trip.PoseAnim : null;
+            Say(Lines.Pick(LineKind.IconLook, Character.Id), nowMs, 2400);
+        }
+
+        private static readonly string[] PushLines = { "嘿咻～", "推一推～", "让它挪个窝！", "一、二、推！" };
+        private static readonly string[] PlaceLines = { "放好啦～", "完美！", "拍拍，搞定", "就放这儿吧" };
+
+        private void EnterPhase(int phase, AnimationInfo anim, long nowMs)
+        {
+            _trip.Phase = phase;
+            _trip.PhaseStartMs = nowMs;
+            _overlay = anim != null && Ready(anim) ? anim : null;
+            _overlayStartMs = nowMs;
+            _lastFrameIndex = -1;
+        }
+
+        /// <summary>The animation the current phase wants on screen (shown once its frames are decoded).</summary>
+        private AnimationInfo PhaseAnim()
+        {
+            switch (_trip.Phase)
+            {
+                case PhasePlace: return _trip.PlaceAnim;
+                case PhaseAsk: return _trip.AskAnim;
+                default: return _trip.PoseAnim;
+            }
         }
 
         private void UpdatePose(long nowMs)
         {
             if (!CanTrip) { CancelTrip(nowMs, null); return; }
-            if (_overlay == null && Ready(_trip.PoseAnim)) { _overlay = _trip.PoseAnim; _overlayStartMs = nowMs; }
-            if (nowMs >= _trip.PoseUntilMs) EndTrip(nowMs, "done");
+            var want = PhaseAnim();
+            if (_overlay == null && want != null && Ready(want)) { _overlay = want; _overlayStartMs = nowMs; _lastFrameIndex = -1; }
+            long t = nowMs - _trip.PhaseStartMs;
+            switch (_trip.Phase)
+            {
+                case PhasePose:
+                    if (nowMs >= _trip.PoseUntilMs) EndTrip(nowMs, "done");
+                    return;
+                case PhasePush:
+                    UpdatePush(nowMs);
+                    return;
+                case PhasePlace:
+                    if (_trip.PlaceAnim == null || t >= Math.Max(600, _trip.PlaceAnim.TotalDurationMs) + 300)
+                    {
+                        Say(PlaceLines[_rngFacing.Next(PlaceLines.Length)], nowMs, 2200);
+                        EndTrip(nowMs, "pushed");
+                    }
+                    return;
+                case PhaseAsk:
+                    if (_trip.Answer > 0) { EnterPhase(PhaseClick, _trip.PoseAnim, nowMs); return; }
+                    if (_trip.Answer < 0 || t > 60000) { Say(_trip.Answer < 0 ? "好，那就不打开啦" : "没等到回答，先不打开了", nowMs, 2400); EndTrip(nowMs, "refused"); }
+                    return;
+                case PhaseClick:
+                    int len = _trip.PoseAnim != null ? Math.Max(800, _trip.PoseAnim.TotalDurationMs) : 1000;
+                    if (!_trip.ClickFired && (t >= len / 2 || _overlay == null && t > 1500))
+                    {
+                        _trip.ClickFired = true;
+                        _trip.ClickOk = IconOpenNow != null && IconOpenNow(this);
+                        if (_trip == null) return;   // the handler cancelled the trip
+                    }
+                    if (_trip.ClickFired && t >= len + 200)
+                    {
+                        Say(_trip.ClickOk ? "打开啦～" : "打不开…", nowMs, 2400);
+                        EndTrip(nowMs, _trip.ClickOk ? "opened" : "failed");
+                    }
+                    return;
+            }
+        }
+
+        private void UpdatePush(long nowMs)
+        {
+            var p = _trip.Push;
+            var walk = WalkAnim(p.Dir) ?? _trip.PoseAnim;
+            double speed = WalkSpeed(walk) * 0.6;
+            double dt = Math.Min(0.2, (nowMs - _trip.LastMoveMs) / 1000.0);
+            _trip.LastMoveMs = nowMs;
+            if (_overlay == null) return;   // push frames still decoding: don't slide a still pose
+            _trip.PushX += p.Dir * speed * dt;
+            bool end = p.Dir > 0 ? _trip.PushX >= p.EndX : _trip.PushX <= p.EndX;
+            if (end) _trip.PushX = p.EndX;
+            int nx = (int)Math.Round(_trip.PushX);
+            if (nx != Left) Location = new Point(nx, Top);
+            // The real icon follows her hands, a few times a second (each step is one call into Explorer).
+            if (end || nowMs - _trip.LastStepMs >= 150)
+            {
+                _trip.LastStepMs = nowMs;
+                if (IconPushStep != null && !IconPushStep(this, IconHands.IconViewX(p, _trip.PushX)))
+                {
+                    if (_trip != null) EndTrip(nowMs, "failed");
+                    return;
+                }
+                if (_trip == null) return;
+            }
+            if (end) EnterPhase(PhasePlace, _trip.PlaceAnim, nowMs);
         }
 
         private void EndTrip(long nowMs, string reason)
@@ -1637,6 +1794,7 @@ namespace AgentPet.App
             EndTrip(nowMs, "cancelled");
         }
 
+        /// <summary>Plays a short pair-interaction script over the current status. Waiting / Error never get one.</summary>
         public bool PlayScript(List<Beat> beats, long nowMs)
         {
             if (beats == null || beats.Count == 0 || Status == PetStatus.Waiting || Status == PetStatus.Error || IsClosing) return false;
@@ -1709,4 +1867,9 @@ namespace AgentPet.App
 namespace AgentPet.App
 {
     internal enum BubbleKind { Info, Warn, Ok, Error }
+}
+
+namespace AgentPet.App
+{
+    internal enum IconTripKind { Visit, Push, Open }
 }

@@ -85,6 +85,8 @@ namespace AgentPet.App
             _tray.DoubleClick += (s, e) => SetAllHidden(!_settings.HiddenAll);
             RebuildTrayMenu();
             _tray.Visible = true;
+            InitDesktopOps();
+            InitPolish();
 
             _animTimer = new System.Windows.Forms.Timer();
             _animTimer.Interval = 33;
@@ -270,6 +272,7 @@ namespace AgentPet.App
             pet.IconTripEnded += (p, why) => Log.Info("icon visit " + why + " " + p.Instance.AgentType + " pid=" + p.Instance.Pid);
             pet.Neighbors = p => _pets.Values;
             pet.Bumped += OnBumped;
+            HookDesktopOps(pet);
             pet.VisitRequest = p => TryEncourage(p) || TryInputBox(p);
             pet.VisitArrived += OnVisitArrived;
             pet.WheelResize += (p, dir) => SetDisplaySize(NextSize(_settings.DisplaySize, dir));
@@ -588,6 +591,9 @@ namespace AgentPet.App
             TickNudges(now);
             TickUsage(now);
             TickSupervisor(now);
+            TickAutoTalk(now);
+            TickFullscreen(now);
+            TickPerf(now);
             foreach (var pet in _pets.Values.ToList()) pet.Tick(now);
             TickSpeech(now);
             // Pets fading out are no longer in _pets; keep ticking them until closed.
@@ -604,7 +610,7 @@ namespace AgentPet.App
         {
             get
             {
-                if (_settings.ReduceMotion) return true;
+                if (_settings.ReduceMotion || _settings.PauseAll) return true;   // 全部暂停 also stops all autonomous movement
                 if (!_settings.FollowSystemReduceMotion) return false;
                 long now = Now;
                 if (now - _lastMotionCheck > 5000)
@@ -639,6 +645,7 @@ namespace AgentPet.App
                 if (plan.Rule == PairRule.IdleGreeting && _rng.NextDouble() < _settings.HighFiveShare && TryHighFive(a, b, "greeting")) continue;
                 bool okA = a.PlayScript(plan.BeatsA, now);
                 bool okB = b.PlayScript(plan.BeatsB, now);
+                NoteInteraction(a); NoteInteraction(b);
                 Log.Info("interaction " + plan.Rule + " " + a.Instance.AgentType + "#" + a.Instance.Pid + " & " + b.Instance.AgentType + "#" + b.Instance.Pid
                     + (okA && okB ? "" : " (partly skipped)"));
             }
@@ -1196,7 +1203,14 @@ namespace AgentPet.App
         /// </summary>
         private bool TryIconTrip(PetWindow pet, string why)
         {
-            if (!_settings.IconInteractionsEnabled || MotionReduced || !pet.CanTrip) return false;
+            if (!_settings.IconInteractionsEnabled || MotionReduced || _settings.PauseAll || !pet.CanTrip) return false;
+            // Phase 3: some autonomous visits become a push, only for an icon you allowed pets to push on their own.
+            if (why != "menu" && why != "model" && Ops.PushAutonomous && _rng.NextDouble() < Ops.PushShare)
+            {
+                string no;
+                if (TryIconPush(pet, null, OpInitiator.Autonomous, why, out no)) return true;
+                if (_settings.TraceEvents) Log.Info("autonomous push skipped: " + no);
+            }
             var snap = DesktopIcons.Read();
             if (snap.Error != null) { TripSkip(pet, "desktop not readable (" + snap.Error + ")"); return false; }
             if (!snap.IconsVisible) { TripSkip(pet, "desktop icons hidden"); return false; }
@@ -1247,7 +1261,7 @@ namespace AgentPet.App
                 else if (snap.ExplorerPid != ex.Value || snap.ListView != ex.Key || !DesktopIcons.IsWindowAlive(snap.ListView)) reason = "Explorer restarted";
                 else if (!snap.IconsVisible) reason = "icons hidden";
                 else if ((icon = snap.Icons.FirstOrDefault(i => string.Equals(i.ParsingName, pet.IconTripTarget, StringComparison.OrdinalIgnoreCase))) == null) reason = "shortcut gone";
-                else if (!IconTargets.SamePlace(icon.IconRect, pet.IconTripIcon)) reason = "shortcut moved";
+                else if (!pet.IconMovingNow && !IconTargets.SamePlace(icon.IconRect, pet.IconTripIcon)) reason = "shortcut moved";
                 else
                 {
                     string by;
@@ -1299,6 +1313,7 @@ namespace AgentPet.App
                 pick.DropDownItems.Add(item);
             }
             m.DropDownItems.Add(pick);
+            AddDesktopOpsItems(m, pet);
             return m;
         }
 
@@ -1505,6 +1520,7 @@ namespace AgentPet.App
             m.Items.Add(nudge);
             m.Items.Add(BuildUsageTrayMenu());
             m.Items.Add(_settings.HiddenAll ? "显示全部角色" : "隐藏全部角色", null, (s, e) => SetAllHidden(!_settings.HiddenAll));
+            m.Items.Add(BuildPauseItem());
 
             var simMenu = new ToolStripMenuItem("模拟召唤（仅测试，与真实进程区分）");
             foreach (var t in AgentOrder)
@@ -1527,6 +1543,9 @@ namespace AgentPet.App
             m.Items.Add(BuildMoveModeMenu());
             m.Items.Add(BuildAssetMenu());
             m.Items.Add(BuildAutonomyMenu());
+            m.Items.Add(BuildAutoTalkMenu());
+            m.Items.Add(BuildDesktopOpsMenu());
+            m.Items.Add(BuildSettingsMenu());
 
             var sizeMenu = new ToolStripMenuItem("角色大小");
             sizeMenu.DropDownItems.Add(new ToolStripMenuItem("（也可以把鼠标放在角色上滚动滚轮）") { Enabled = false });
@@ -1996,6 +2015,7 @@ namespace AgentPet.App
             if (_exiting) return;
             _exiting = true;
             foreach (var id in _speech.Keys.ToList()) CloseSpeech(id, true);
+            FinishDesktopOpsOnExit();
             if (_chat != null && !_chat.IsDisposed) { _chat.Dispose(); _chat = null; }
             if (_monitorTimer != null) { _monitorTimer.Dispose(); _monitorTimer = null; }
             _animTimer.Stop();

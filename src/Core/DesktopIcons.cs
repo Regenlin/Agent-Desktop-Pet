@@ -14,6 +14,8 @@ namespace AgentPet.Core
         public IntRect IconRect;
         /// <summary>Whole item cell (icon + label) in physical screen pixels.</summary>
         public IntRect CellRect;
+        /// <summary>Item position inside the desktop view (IFolderView::GetItemPosition, physical px).</summary>
+        public int ViewX, ViewY;
     }
 
     public class DesktopSnapshot
@@ -24,6 +26,10 @@ namespace AgentPet.Core
         public bool IconsVisible;     // "Show desktop icons" is on and the list view is visible
         public int IconSize;          // px, as reported by the view
         public int SpacingX, SpacingY;
+        /// <summary>Screen position of the view's client origin (view coords + this = screen coords).</summary>
+        public int OriginX, OriginY;
+        /// <summary>"自动排列图标" / "将图标与网格对齐" (desktop right-click → 查看).</summary>
+        public bool AutoArrange, SnapToGrid;
         public string Error;          // set when the desktop view couldn't be read
     }
 
@@ -68,7 +74,12 @@ namespace AgentPet.Core
                 if (fv2 != null)
                 {
                     uint flags;
-                    if (fv2.GetCurrentFolderFlags(out flags) == 0 && (flags & FWF_NOICONS) != 0) noIcons = true;
+                    if (fv2.GetCurrentFolderFlags(out flags) == 0)
+                    {
+                        if ((flags & FWF_NOICONS) != 0) noIcons = true;
+                        snap.SnapToGrid = (flags & FWF_SNAPTOGRID) != 0;
+                    }
+                    snap.AutoArrange = fv2.GetAutoArrange() == 0;   // S_OK = on, S_FALSE = off
                     int mode, size;
                     if (fv2.GetViewModeAndIconSize(out mode, out size) == 0) snap.IconSize = size;
                 }
@@ -86,6 +97,7 @@ namespace AgentPet.Core
                 fv.ItemCount(SVGIO_ALLVIEW, out count);
                 var origin = new POINT();
                 if (snap.ListView != IntPtr.Zero) ClientToScreen(snap.ListView, ref origin);
+                snap.OriginX = origin.X; snap.OriginY = origin.Y;
                 int iconPx = snap.IconSize > 0 ? snap.IconSize : 48;
                 for (int i = 0; i < count; i++)
                 {
@@ -100,6 +112,7 @@ namespace AgentPet.Core
                             Name = DisplayName(sf, pidl, SHGDN_NORMAL),
                             ParsingName = DisplayName(sf, pidl, SHGDN_FORPARSING),
                         };
+                        icon.ViewX = pos.X; icon.ViewY = pos.Y;
                         int cx = origin.X + pos.X, cy = origin.Y + pos.Y;
                         icon.CellRect = new IntRect(cx, cy, Math.Max(iconPx, snap.SpacingX), Math.Max(iconPx, snap.SpacingY));
                         // IconSize is in 96-dpi units; the view draws it scaled for the monitor it sits on.
@@ -198,7 +211,7 @@ namespace AgentPet.Core
         [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
         [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr mon, int type, out uint dx, out uint dy);
 
-        private static string DisplayName(IShellFolder sf, IntPtr pidl, uint flags)
+        internal static string DisplayName(IShellFolder sf, IntPtr pidl, uint flags)
         {
             STRRET sr;
             if (sf.GetDisplayNameOf(pidl, flags, out sr) != 0) return null;
@@ -208,14 +221,14 @@ namespace AgentPet.Core
         }
 
         // ---------------- interop ----------------
-        private const int SWC_DESKTOP = 8, SWFO_NEEDDISPATCH = 1;
-        private const uint SVGIO_ALLVIEW = 2, SHGDN_NORMAL = 0, SHGDN_FORPARSING = 0x8000, FWF_NOICONS = 0x1000;
-        private static readonly Guid SID_STopLevelBrowser = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837");
+        internal const int SWC_DESKTOP = 8, SWFO_NEEDDISPATCH = 1;
+        internal const uint SVGIO_ALLVIEW = 2, SHGDN_NORMAL = 0, SHGDN_FORPARSING = 0x8000, FWF_NOICONS = 0x1000, FWF_SNAPTOGRID = 0x4;
+        internal static readonly Guid SID_STopLevelBrowser = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837");
 
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
 
         [StructLayout(LayoutKind.Explicit, Size = 272)]
-        private struct STRRET { [FieldOffset(0)] public uint uType; }
+        internal struct STRRET { [FieldOffset(0)] public uint uType; }
 
         [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
         private static extern int StrRetToBuf(ref STRRET pstr, IntPtr pidl, StringBuilder buf, int cch);
@@ -226,7 +239,7 @@ namespace AgentPet.Core
         [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref POINT p);
 
         [ComImport, Guid("85CB6900-4D95-11CF-960C-0080C7F4EE85"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
-        private interface IShellWindows
+        internal interface IShellWindows
         {
             int Count { get; }
             [return: MarshalAs(UnmanagedType.IDispatch)] object Item(object index);
@@ -241,13 +254,13 @@ namespace AgentPet.Core
         }
 
         [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IServiceProvider
+        internal interface IServiceProvider
         {
             [return: MarshalAs(UnmanagedType.IUnknown)] object QueryService(ref Guid service, ref Guid riid);
         }
 
         [ComImport, Guid("000214E2-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IShellBrowser
+        internal interface IShellBrowser
         {
             void GetWindow(out IntPtr hwnd);
             void ContextSensitiveHelp(bool enter);
@@ -265,13 +278,13 @@ namespace AgentPet.Core
         }
 
         [ComImport, Guid("000214E3-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IShellView
+        internal interface IShellView
         {
             void GetWindow(out IntPtr hwnd);
         }
 
         [ComImport, Guid("CDE725B0-CCC9-4519-917E-325D72FAB4CE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IFolderView
+        internal interface IFolderView
         {
             [PreserveSig] int GetCurrentViewMode(out uint mode);
             [PreserveSig] int SetCurrentViewMode(uint mode);            // never called
@@ -286,7 +299,7 @@ namespace AgentPet.Core
         }
 
         [ComImport, Guid("1AF3A467-214F-4298-908E-06B03E0B39F9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IFolderView2
+        internal interface IFolderView2
         {
             // IFolderView (same order; inherited slots must be declared again in classic COM interop)
             [PreserveSig] int GetCurrentViewMode(out uint mode);
@@ -327,7 +340,7 @@ namespace AgentPet.Core
         }
 
         [ComImport, Guid("000214E6-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IShellFolder
+        internal interface IShellFolder
         {
             [PreserveSig] int ParseDisplayName(IntPtr hwnd, IntPtr bc, string name, out uint eaten, out IntPtr pidl, ref uint attrs);
             [PreserveSig] int EnumObjects(IntPtr hwnd, uint flags, out IntPtr ppenum);

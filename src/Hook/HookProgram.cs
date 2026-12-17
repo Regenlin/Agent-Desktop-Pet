@@ -18,6 +18,8 @@ namespace AgentPet.Hook
     {
         public static int Main(string[] args)
         {
+            // A banter run of the pet itself (AutoTalkRunner): never report it as agent work.
+            if (Environment.GetEnvironmentVariable("AGENTPET_AUTOTALK") == "1") return 0;
             try
             {
                 if (args.Length > 0 && args[0] == "hook") RunHook(Arg(args, "--source"));
