@@ -41,14 +41,33 @@ namespace AgentPet.Core
         /// <summary>At most one autonomous open per this many minutes (a window popping up is the most intrusive thing she does).</summary>
         public int OpenCooldownMinutes { get; set; }
 
-        /// <summary>自由活动 is on (either half).</summary>
-        public bool FreeRoam { get { return PushAutonomous || OpenAutonomous; } }
+        /// <summary>
+        /// 推完放回去: an icon a pet pushed by herself is pushed back home after this many minutes, and until it is back
+        /// nobody pushes anything new (0 = off: pushed icons stay where they are). Not used in 乾坤大挪移.
+        /// </summary>
+        public int ReturnAfterMinutes { get; set; }
+        /// <summary>
+        /// 乾坤大挪移: idle pets push ANY desktop icon (not only the whitelist), one after another, and never put them back.
+        /// Moves only (never opens), never for a model's plan, bound to the device it was switched on.
+        /// </summary>
+        public bool Chaos { get; set; }
+        public string ChaosDeviceId { get; set; }
+        public DateTime ChaosUtc { get; set; }
+
+        /// <summary>自由活动 is on (either half, or 乾坤大挪移).</summary>
+        public bool FreeRoam { get { return PushAutonomous || OpenAutonomous || Chaos; } }
+
+        public bool ChaosOn(string deviceId)
+        {
+            return Chaos && !string.IsNullOrEmpty(ChaosDeviceId) && string.Equals(ChaosDeviceId, deviceId, StringComparison.OrdinalIgnoreCase);
+        }
 
         public DesktopOpsSettings()
         {
             Grants = new List<DesktopGrant>();
             PushShare = 0.25;
             OpenCooldownMinutes = 30;
+            ReturnAfterMinutes = 10;
         }
 
         public DesktopGrant GrantFor(string path)
@@ -73,6 +92,10 @@ namespace AgentPet.Core
             if (PushShare < 0 || PushShare > 1 || double.IsNaN(PushShare)) PushShare = 0.25;
             if (OpenCooldownMinutes < 5 || OpenCooldownMinutes > 1440) OpenCooldownMinutes = 30;
             if (!Consented) { PushAutonomous = false; OpenAutonomous = false; }
+            if (ReturnAfterMinutes < 0 || ReturnAfterMinutes > 1440) ReturnAfterMinutes = 10;
+            if (ReturnAfterMinutes > 0 && ReturnAfterMinutes < 2) ReturnAfterMinutes = 2;
+            if (string.IsNullOrEmpty(ChaosDeviceId)) Chaos = false;
+            if (!Chaos) ChaosDeviceId = null;
         }
     }
 
@@ -107,6 +130,8 @@ namespace AgentPet.Core
     {
         public static GateResult Check(DesktopOpsSettings s, string deviceId, DesktopOp op, string path, OpInitiator who)
         {
+            // 乾坤大挪移: any item may be moved by you or by an idle pet (a model's plan still only gets the whitelist).
+            if (s != null && op == DesktopOp.Move && who != OpInitiator.Model && s.ChaosOn(deviceId) && !string.IsNullOrEmpty(path)) return Allow(op, path);
             if (s == null || !s.Consented) return Deny("还没有授权任何桌面操作（只读模式）");
             if (string.IsNullOrEmpty(s.DeviceId) || !string.Equals(s.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
                 return Deny("授权来自另一台设备或旧设置，需要在本机重新确认");
@@ -149,6 +174,8 @@ namespace AgentPet.Core
             s.DeviceId = null;
             s.PushAutonomous = false;
             s.OpenAutonomous = false;
+            s.Chaos = false;
+            s.ChaosDeviceId = null;
             if (s.Grants != null) s.Grants.Clear();
         }
 
@@ -245,6 +272,8 @@ namespace AgentPet.Core
         public DateTime UpdatedUtc { get; set; }
         /// <summary>Last result in words (for the menu): "推到右边 2 格" / "失败已回滚：…".</summary>
         public string Note { get; set; }
+        /// <summary>A pet moved it on her own (自由活动 / a model's plan): she owes putting it back (推完放回去).</summary>
+        public bool ByPet { get; set; }
     }
 
     public enum RestoreCheck
@@ -324,14 +353,15 @@ namespace AgentPet.Core
         /// Starts a move. An icon the pets already moved keeps its FIRST original position, so restoring always goes
         /// back to where you had it. Saved before the icon is touched.
         /// </summary>
-        public IconMoveRecord Begin(string path, string name, int curX, int curY, DateTime utc)
+        public IconMoveRecord Begin(string path, string name, int curX, int curY, DateTime utc, bool byPet = false)
         {
             var r = ActiveFor(path);
             if (r == null)
             {
-                r = new IconMoveRecord { Id = Guid.NewGuid().ToString("N").Substring(0, 12), Path = path, Name = name, OrigX = curX, OrigY = curY, StartedUtc = utc };
+                r = new IconMoveRecord { Id = Guid.NewGuid().ToString("N").Substring(0, 12), Path = path, Name = name, OrigX = curX, OrigY = curY, StartedUtc = utc, ByPet = byPet };
                 Records.Add(r);
             }
+            else if (!byPet) r.ByPet = false;   // you pushed it yourself: she doesn't owe putting it back any more
             r.SetX = curX; r.SetY = curY;
             r.State = Moving;
             r.UpdatedUtc = utc;
@@ -353,6 +383,15 @@ namespace AgentPet.Core
         }
 
         public void MarkRestored(IconMoveRecord r, string note, DateTime utc) { r.State = Restored; r.Note = note; r.UpdatedUtc = utc; Save(); }
+
+        /// <summary>Icons a pet pushed on her own and still owes putting back (oldest first).</summary>
+        public List<IconMoveRecord> OwedBack { get { return Records.Where(r => r.ByPet && r.State == Moved).OrderBy(r => r.UpdatedUtc).ToList(); } }
+
+        /// <summary>
+        /// She stops owing it (you moved it since, or its home is taken): it stays restorable from the menu, but no
+        /// longer holds up new pushes and nobody pushes it back against your wishes.
+        /// </summary>
+        public void Release(IconMoveRecord r, string note, DateTime utc) { r.ByPet = false; r.Note = note; r.UpdatedUtc = utc; Save(); }
         public void MarkRolledBack(IconMoveRecord r, string note, DateTime utc) { r.State = RolledBack; r.Note = note; r.UpdatedUtc = utc; Save(); }
 
         /// <summary>
@@ -401,6 +440,23 @@ namespace AgentPet.Core
                 best = new[] { nx, y };
             }
             return best;
+        }
+
+        /// <summary>
+        /// Pushing an icon back home: only along its row, a whole number of cells, every cell on the way free.
+        /// Null when it can't be pushed back exactly there (then it is put back directly, or left for you).
+        /// </summary>
+        public static int[] ReturnSpot(int x, int y, int origX, int origY, int spacingX, int spacingY, IList<int[]> others, int minX, int maxX, int tolerance = 3)
+        {
+            if (spacingX <= 0 || Math.Abs(y - origY) > tolerance) return null;
+            int dx = origX - x, n = (int)Math.Round(Math.Abs(dx) / (double)spacingX);
+            if (n == 0 || Math.Abs(n * spacingX - Math.Abs(dx)) > tolerance) return null;
+            if (origX < minX || origX + spacingX > maxX) return null;
+            int dir = Math.Sign(dx);
+            for (int k = 1; k < n; k++)
+                if (!IsFree(x + dir * k * spacingX, y, others, spacingX, spacingY)) return null;
+            if (!IsFree(origX, origY, others, spacingX, spacingY)) return null;
+            return new[] { origX, origY };
         }
     }
 }

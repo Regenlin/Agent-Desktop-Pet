@@ -66,7 +66,7 @@ namespace AgentPet.App
         /// Gate first (nothing is planned for an item she may not move), then the plan, then the walk; every single
         /// step of the push asks the gate again.
         /// </summary>
-        private bool TryIconPush(PetWindow pet, string path, OpInitiator who, string why, out string whyNot)
+        private bool TryIconPush(PetWindow pet, string path, OpInitiator who, string why, out string whyNot, IconMoveRecord home = null)
         {
             whyNot = null;
             if (DesktopOpsPaused) { whyNot = "已全部暂停"; return false; }
@@ -105,6 +105,14 @@ namespace AgentPet.App
             if (open != null && open.OrigX != icon.ViewX) dirs = new List<int> { Math.Sign(open.OrigX - icon.ViewX), -Math.Sign(open.OrigX - icon.ViewX) };   // back home first
             else if (_rng.NextDouble() < 0.5) dirs.Reverse();
             PushPlan plan = null;
+            if (home != null)   // 推完放回去: exactly back to where you had it, or not at all
+            {
+                var back = IconMovePlanner.ReturnSpot(icon.ViewX, icon.ViewY, home.OrigX, home.OrigY, sx, sy, others, minX, maxX);
+                if (back == null) { whyNot = "回原位的路被挡住了"; return false; }
+                plan = IconHands.Plan(icon.IconRect, icon.ViewX, icon.ViewY, back, push.TargetPoint, fit, pet.CharPx, pet.BubbleH, area);
+                if (plan == null) { whyNot = "放回去时她站不下"; return false; }
+                dirs.Clear();
+            }
             foreach (var d in dirs)
             {
                 var dest = IconMovePlanner.FindSpot(icon.ViewX, icon.ViewY, d, 1 + _rng.Next(2), sx, sy, others, minX, maxX);
@@ -138,7 +146,7 @@ namespace AgentPet.App
             if (DesktopOpsPaused) { run.Failure = "paused"; return false; }
             var gate = DesktopGate.Check(Ops, _deviceId, DesktopOp.Move, run.Path, run.Who);
             if (gate.Verdict != GateVerdict.Allow) { run.Failure = "revoked: " + gate.Reason; pet.Say("不能再推了…", Now, 2200); return false; }
-            if (run.Record == null) run.Record = _journal.Begin(run.Path, run.Name, run.Last[0], run.Last[1], DateTime.UtcNow);   // written before the first move
+            if (run.Record == null) run.Record = _journal.Begin(run.Path, run.Name, run.Last[0], run.Last[1], DateTime.UtcNow, run.Who != OpInitiator.User && !Ops.ChaosOn(_deviceId));   // written before the first move (乾坤大挪移 moves are never owed back)
             var r = DesktopIconWriter.Move(gate.Ticket, run.Path, viewX, run.Last[1], run.Last);
             if (!r.Ok)
             {
@@ -294,32 +302,156 @@ namespace AgentPet.App
         private bool TryFreeRoam(PetWindow pet, string why)
         {
             if (!Ops.FreeRoam || DesktopOpsPaused) return false;
+            var utc = DateTime.UtcNow;
+            bool chaos = Ops.ChaosOn(_deviceId);
+            // 推完放回去: what she pushed comes back first; until then nothing new is pushed (opening is still fine).
+            bool holdPushes = false;
+            if (!chaos && Ops.ReturnAfterMinutes > 0)
+            {
+                var owed = _journal.OwedBack;
+                holdPushes = owed.Count > 0;
+                var due = owed.FirstOrDefault(r => utc - r.UpdatedUtc >= TimeSpan.FromMinutes(Ops.ReturnAfterMinutes) && !TripOn(r.Path));
+                if (due != null && TryReturnHome(pet, due, why)) return true;
+            }
             var choices = new List<KeyValuePair<DesktopOp, string>>();
-            bool openReady = DateTime.UtcNow - _lastFreeOpenUtc >= TimeSpan.FromMinutes(Ops.OpenCooldownMinutes);
+            bool openReady = utc - _lastFreeOpenUtc >= TimeSpan.FromMinutes(Ops.OpenCooldownMinutes);
+            if (chaos)
+            {
+                // Any icon on the desktop (moves only).
+                var snap = DesktopIcons.Read();
+                if (snap.Error == null && snap.IconsVisible)
+                    foreach (var i in snap.Icons.Where(i => !string.IsNullOrEmpty(i.ParsingName)))
+                        choices.Add(new KeyValuePair<DesktopOp, string>(DesktopOp.Move, i.ParsingName));
+            }
             foreach (var g in Ops.Grants)
             {
-                if (g.Move && DesktopGate.Check(Ops, _deviceId, DesktopOp.Move, g.Path, OpInitiator.Autonomous).Verdict == GateVerdict.Allow)
+                if (!chaos && !holdPushes && g.Move && DesktopGate.Check(Ops, _deviceId, DesktopOp.Move, g.Path, OpInitiator.Autonomous).Verdict == GateVerdict.Allow)
                     choices.Add(new KeyValuePair<DesktopOp, string>(DesktopOp.Move, g.Path));
                 if (openReady && DesktopGate.Check(Ops, _deviceId, DesktopOp.Open, g.Path, OpInitiator.Autonomous).Verdict == GateVerdict.Allow)
                     choices.Add(new KeyValuePair<DesktopOp, string>(DesktopOp.Open, g.Path));
             }
             // Someone else is already on it: leave that item alone.
-            choices.RemoveAll(c => _pets.Values.Any(p => p != pet && p.OnIconTrip && string.Equals(p.IconTripTarget, c.Value, StringComparison.OrdinalIgnoreCase)));
+            choices.RemoveAll(c => TripOn(c.Value, pet));
             for (int tries = 0; tries < 3 && choices.Count > 0; tries++)
             {
                 var c = choices[_rng.Next(choices.Count)];
                 choices.Remove(c);
                 string no;
                 bool ok = c.Key == DesktopOp.Move ? TryIconPush(pet, c.Value, OpInitiator.Autonomous, why, out no) : TryIconOpen(pet, c.Value, OpInitiator.Autonomous, out no);
-                if (ok) { Log.Info("free roam " + pet.Instance.AgentType + ": " + (c.Key == DesktopOp.Move ? "push" : "open")); return true; }
+                if (ok) { Log.Info("free roam " + pet.Instance.AgentType + ": " + (c.Key == DesktopOp.Move ? (chaos ? "push (乾坤大挪移)" : "push") : "open")); return true; }
                 if (_settings.TraceEvents) Log.Info("free roam skipped " + (c.Key == DesktopOp.Move ? "push" : "open") + ": " + no);
             }
             return false;
         }
 
+        private bool TripOn(string path, PetWindow except = null)
+        {
+            return _pets.Values.Any(p => p != except && p.OnIconTrip && string.Equals(p.IconTripTarget, path, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// Is it still safe to put this one back? Settles the record when not (you moved it since / its home is taken /
+        /// it is gone / it is already home) and returns false; true with the snapshot when it can go back.
+        /// </summary>
+        private bool CanReturn(IconMoveRecord r, out DesktopSnapshot snap, out DesktopIcon icon)
+        {
+            icon = null;
+            snap = DesktopIcons.Read();
+            if (snap.Error != null || !snap.IconsVisible || snap.AutoArrange) return false;   // try again later
+            icon = snap.Icons.FirstOrDefault(i => string.Equals(i.ParsingName, r.Path, StringComparison.OrdinalIgnoreCase));
+            var me = icon;
+            var others = snap.Icons.Where(i => i != me).Select(i => new[] { i.ViewX, i.ViewY }).ToList();
+            int sx = Math.Max(snap.SpacingX, icon == null ? 0 : icon.CellRect.Width), sy = Math.Max(snap.SpacingY, icon == null ? 0 : icon.CellRect.Height);
+            var check = IconJournal.CheckRestore(r, icon == null ? null : new[] { icon.ViewX, icon.ViewY }, others, sx, sy);
+            var utc = DateTime.UtcNow;
+            switch (check)
+            {
+                case RestoreCheck.Safe: return true;
+                case RestoreCheck.AlreadyHome: _journal.MarkRestored(r, "已经在原位了", utc); return false;
+                case RestoreCheck.Gone: _journal.Release(r, "图标不在桌面上了，没有放回", utc); return false;
+                case RestoreCheck.MovedSince: _journal.Release(r, "你后来挪过它，不再自动放回", utc); Log.Info("return skipped: moved since"); return false;
+                default: _journal.Release(r, "原位置被别的图标占了，不再自动放回", utc); Log.Info("return skipped: home taken"); return false;
+            }
+        }
+
+        /// <summary>She walks over and pushes it back exactly where you had it.</summary>
+        private bool TryReturnHome(PetWindow pet, IconMoveRecord r, string why)
+        {
+            DesktopSnapshot snap; DesktopIcon icon;
+            if (!CanReturn(r, out snap, out icon)) return false;
+            string no;
+            if (TryIconPush(pet, r.Path, OpInitiator.Autonomous, "return", out no, r)) { Log.Info("return home " + pet.Instance.AgentType + ": pushing back"); return true; }
+            if (_settings.TraceEvents) Log.Info("return home skipped: " + no);
+            return false;
+        }
+
+        private long _lastReturnCheck;
+
+        /// <summary>
+        /// Every minute: an icon still not back long after its time (twice 推完放回去, or 自由活动 was switched off / revoked
+        /// meanwhile, or she can't stand next to it) is put straight back home, so nothing is left lying around.
+        /// </summary>
+        private void TickReturns(long now)
+        {
+            if (now - _lastReturnCheck < 60000 || _journal == null) return;
+            _lastReturnCheck = now;
+            if (Ops.ReturnAfterMinutes <= 0 || DesktopOpsPaused || _pushRuns.Count > 0) return;
+            var utc = DateTime.UtcNow;
+            bool roaming = Ops.FreeRoam && !Ops.ChaosOn(_deviceId);
+            foreach (var r in _journal.OwedBack)
+            {
+                var age = utc - r.UpdatedUtc;
+                if (age < TimeSpan.FromMinutes(Ops.ReturnAfterMinutes * (roaming ? 2 : 1)) || TripOn(r.Path)) continue;
+                DesktopSnapshot snap; DesktopIcon icon;
+                if (!CanReturn(r, out snap, out icon)) continue;
+                var back = DesktopIconWriter.Move(DesktopGate.ForRestore(r), r.Path, r.OrigX, r.OrigY, new[] { icon.ViewX, icon.ViewY });
+                if (back.Ok) { _journal.MarkRestored(r, "到时间直接放回原位", utc); Log.Info("return home direct: ok"); }
+                else Log.Info("return home direct failed: " + back.Error);
+                break;   // one per minute
+            }
+        }
+
+        private void ToggleChaos()
+        {
+            if (Ops.ChaosOn(_deviceId))
+            {
+                Ops.Chaos = false; Ops.ChaosDeviceId = null;
+                SaveSettings();
+                Log.Info("乾坤大挪移 off");
+                MessageBox.Show("乾坤大挪移已关闭，角色不会再乱推了。\n已经被推乱的图标不会自动放回；需要的话用“恢复被挪动的图标”。", "乾坤大挪移");
+                return;
+            }
+            var snap = DesktopIcons.Read();
+            if (snap.AutoArrange) { MessageBox.Show("桌面开着“自动排列图标”，乾坤大挪移推不动，先在桌面右键 → 查看 里关掉。", "乾坤大挪移"); return; }
+            var msg = "开启后会发生什么：\n\n"
+                + "• 所有角色空闲时会随机推动桌面上的【任何】图标：快捷方式、文件、文件夹，包括你没授权的。\n"
+                + "• 推完【不会】自己放回去，也不受“推完放回去”的限制，一个接一个地推。\n"
+                + "• 后果：你排好的桌面布局会被打乱，时间长了会越来越乱，找东西会变难。\n"
+                + "• 恢复：托盘“恢复被挪动的图标”能放回原位；但你之后自己挪过的、或原位置被占了的，要一个个确认，不一定都能还原。\n\n"
+                + "不会做的事：删除、改名、打开任何东西（打开仍只限白名单里勾了“不用问”的），不改快捷方式，不碰其他窗口。模型互动不能用这个模式推。\n"
+                + "随时可以在托盘里关掉，或用“立即撤销全部桌面操作权限”马上停止。\n\n"
+                + "建议先截个图记住现在的桌面。确定开启乾坤大挪移吗？";
+            if (MessageBox.Show(msg, "开启乾坤大挪移？（会打乱桌面）", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            Ops.Chaos = true; Ops.ChaosDeviceId = _deviceId; Ops.ChaosUtc = DateTime.UtcNow;
+            SaveSettings();
+            Log.Info("乾坤大挪移 on");
+        }
+
+        private ToolStripMenuItem BuildReturnMenu()
+        {
+            var m = new ToolStripMenuItem("推完放回去：" + (Ops.ReturnAfterMinutes > 0 ? Ops.ReturnAfterMinutes + " 分钟后" : "不放回"));
+            foreach (var v in new[] { 0, 5, 10, 30, 60 })
+            {
+                int vv = v;
+                m.DropDownItems.Add(new ToolStripMenuItem(vv == 0 ? "不放回（推了就留在那）" : vv + " 分钟后放回，放回前不推新的", null, (s, e) => { Ops.ReturnAfterMinutes = vv; SaveSettings(); })
+                    { Checked = Ops.ReturnAfterMinutes == vv });
+            }
+            return m;
+        }
+
         private void ToggleFreeRoam()
         {
-            bool on = !Ops.FreeRoam;
+            bool on = !(Ops.PushAutonomous || Ops.OpenAutonomous);
             Ops.PushAutonomous = on && Ops.CountMove > 0;
             Ops.OpenAutonomous = on && Ops.Grants.Any(g => g.AutoOpen);
             SaveSettings();
@@ -401,13 +533,16 @@ namespace AgentPet.App
             bool active = Ops.Consented && string.Equals(Ops.DeviceId, _deviceId, StringComparison.OrdinalIgnoreCase);
             var m = new ToolStripMenuItem("桌面图标操作：" + (active ? "已授权（移动 " + Ops.CountMove + " · 打开 " + Ops.CountOpen + "）" : "只读"));
             m.DropDownItems.Add(new ToolStripMenuItem(active ? "修改授权…" : "授权移动 / 打开指定图标…", null, (s, e) => OpenDesktopConsent()));
-            var revoke = new ToolStripMenuItem("立即撤销全部桌面操作权限", null, (s, e) => RevokeDesktopOps()) { Enabled = Ops.Consented || Ops.Grants.Count > 0 };
+            var revoke = new ToolStripMenuItem("立即撤销全部桌面操作权限", null, (s, e) => RevokeDesktopOps()) { Enabled = Ops.Consented || Ops.Grants.Count > 0 || Ops.Chaos };
             m.DropDownItems.Add(revoke);
             if (active && (Ops.CountMove > 0 || Ops.Grants.Any(g => g.AutoOpen)))
             {
-                var auto = new ToolStripMenuItem("自由活动（自己推一推、打开勾了“不用问”的看看）", null, (s, e) => ToggleFreeRoam()) { Checked = Ops.FreeRoam };
+                var auto = new ToolStripMenuItem("自由活动（自己推一推、打开勾了“不用问”的看看）", null, (s, e) => ToggleFreeRoam()) { Checked = Ops.PushAutonomous || Ops.OpenAutonomous };
                 m.DropDownItems.Add(auto);
             }
+            if (active) m.DropDownItems.Add(BuildReturnMenu());
+            var chaosOn = Ops.ChaosOn(_deviceId);
+            m.DropDownItems.Add(new ToolStripMenuItem(chaosOn ? "乾坤大挪移：开（点这里关闭）" : "乾坤大挪移（乱推所有图标）…", null, (s, e) => ToggleChaos()) { Checked = chaosOn, ForeColor = chaosOn ? System.Drawing.Color.Firebrick : System.Drawing.SystemColors.ControlText });
             m.DropDownItems.Add(new ToolStripSeparator());
             var open = _journal == null ? new List<IconMoveRecord>() : _journal.Open;   // the first menu is built before the journal is loaded
             m.DropDownItems.Add(new ToolStripMenuItem("恢复被挪动的图标（" + open.Count + "）", null, (s, e) => RestoreIcons(_journal.Open, false)) { Enabled = open.Count > 0 });

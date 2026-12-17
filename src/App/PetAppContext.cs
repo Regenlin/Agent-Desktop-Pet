@@ -604,6 +604,7 @@ namespace AgentPet.App
             TickAutoTalk(now);
             TickFullscreen(now);
             TickPerf(now);
+            TickReturns(now);
             foreach (var pet in _pets.Values.ToList()) pet.Tick(now);
             TickSpeech(now);
             // Pets fading out are no longer in _pets; keep ticking them until closed.

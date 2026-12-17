@@ -224,6 +224,57 @@ namespace AgentPet.Tests
             return r;
         }
 
+        public static void TestPetPushedIconsAreOwedBackAndYourOwnAreNot()
+        {
+            var file = Path.Combine(Path.GetTempPath(), "agentpet-owed-" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                var j = IconJournal.Load(file);
+                var t = DateTime.UtcNow;
+                var a = j.Begin(LnkA, "Claude", 100, 20, t, true); j.Step(a, 215, 20, t, false); j.Finish(a, "推好了", t);
+                var b = j.Begin(LnkB, "Codex", 100, 167, t, false); j.Step(b, 215, 167, t, false); j.Finish(b, "推好了", t);
+                Assert.Equal(1, j.OwedBack.Count, "only what she pushed on her own is owed back");
+                var back = j.Begin(LnkA, "Claude", 215, 20, t, true); j.Step(back, 100, 20, t, false); j.Finish(back, "推回去了", t);
+                Assert.Equal(0, j.OwedBack.Count, "pushed back home: settled");
+                Assert.Equal(IconJournal.Restored, back.State, "restored");
+                var c = j.Begin(LnkA, "Claude", 100, 20, t, true); j.Step(c, 215, 20, t, false); j.Finish(c, "推好了", t);
+                j.Release(c, "你后来挪过它", t);
+                Assert.True(j.OwedBack.Count == 0 && j.Open.Count == 2, "released: no longer holds up pushes, still restorable from the menu");
+                var d = j.Begin(LnkB, "Codex", 215, 167, t, true);
+                Assert.True(!d.ByPet, "an icon you pushed yourself never becomes owed later");
+            }
+            finally { try { File.Delete(file); } catch (Exception) { } }
+        }
+
+        public static void TestReturnGoesExactlyHomeOrNotAtAll()
+        {
+            var others = new List<int[]> { new[] { 600, 20 } };
+            var s = IconMovePlanner.ReturnSpot(330, 20, 100, 20, 115, 147, others, 0, 2000);
+            Assert.True(s != null && s[0] == 100 && s[1] == 20, "two cells back to exactly where it was");
+            Assert.True(IconMovePlanner.ReturnSpot(330, 20, 100, 20, 115, 147, new List<int[]> { new[] { 215, 20 } }, 0, 2000) == null, "an icon in the way");
+            Assert.True(IconMovePlanner.ReturnSpot(330, 20, 100, 20, 115, 147, new List<int[]> { new[] { 100, 20 } }, 0, 2000) == null, "home taken");
+            Assert.True(IconMovePlanner.ReturnSpot(330, 167, 100, 20, 115, 147, others, 0, 2000) == null, "another row (you moved it): not by pushing");
+            Assert.True(IconMovePlanner.ReturnSpot(300, 20, 100, 20, 115, 147, others, 0, 2000) == null, "not a whole number of cells");
+        }
+
+        public static void TestChaosMovesAnythingButNeverOpensNorForAModel()
+        {
+            var ops = new DesktopOpsSettings();   // no consent, no grants at all
+            ops.Chaos = true; ops.ChaosDeviceId = Dev;
+            ops.Normalize();
+            Assert.True(ops.ChaosOn(Dev) && ops.FreeRoam, "on, on this device");
+            Assert.Equal(GateVerdict.Allow, DesktopGate.Check(ops, Dev, DesktopOp.Move, Txt, OpInitiator.Autonomous).Verdict, "any icon, by herself");
+            Assert.Equal(GateVerdict.Deny, DesktopGate.Check(ops, Dev, DesktopOp.Move, Txt, OpInitiator.Model).Verdict, "not from a model's plan");
+            Assert.Equal(GateVerdict.Deny, DesktopGate.Check(ops, Dev, DesktopOp.Open, LnkA, OpInitiator.Autonomous).Verdict, "never opens");
+            Assert.Equal(GateVerdict.Deny, DesktopGate.Check(ops, "device-b", DesktopOp.Move, Txt, OpInitiator.Autonomous).Verdict, "other device: off");
+            DesktopGate.RevokeAll(ops);
+            Assert.True(!ops.ChaosOn(Dev), "revoke stops it");
+            var noDevice = new DesktopOpsSettings { Chaos = true };
+            noDevice.Normalize();
+            Assert.True(!noDevice.Chaos, "never on without the device it was confirmed on");
+            Assert.Equal(10, new DesktopOpsSettings().ReturnAfterMinutes, "推完放回去 is on by default (10 min)");
+        }
+
         public static void TestRequestCarriesOnlyStateNotNamesOrPaths()
         {
             var json = AutoTalk.RequestJson(Req());
