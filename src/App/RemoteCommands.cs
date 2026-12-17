@@ -5,12 +5,12 @@ namespace AgentPet.App
 {
     /// <summary>
     /// Lets a second launch (or a script) talk to the running pet:
-    ///   AgentDesktopPet.exe --show | --hide | --exit | --simulate codex | --dismiss-simulated | --input-box claude | --high-five codex
+    ///   AgentDesktopPet.exe --show | --hide | --exit | --simulate codex | --dismiss-simulated | --input-box claude | --high-five codex | --push-icon claude | --open-icon claude | --talk-now
     /// Uses a registered window message broadcast; carries only a small command code.
     /// </summary>
     internal static class RemoteCommands
     {
-        public const int Show = 1, Exit = 2, Hide = 3, Chat = 4, DismissSimulated = 20, SimulateBase = 10, InputBoxBase = 30, HighFiveBase = 40;
+        public const int Show = 1, Exit = 2, Hide = 3, Chat = 4, DismissSimulated = 20, SimulateBase = 10, InputBoxBase = 30, HighFiveBase = 40, PushIconBase = 50, OpenIconBase = 60, TalkNow = 70;
         public static readonly string[] AgentOrder = { "claude", "codex", "deepseek", "gemini", "antigravity" };
         public static readonly uint Message = Native.RegisterWindowMessage("AgentDesktopPet.Command.v1");
 
@@ -40,6 +40,15 @@ namespace AgentPet.App
                             if (hi >= 0) return HighFiveBase + hi;
                         }
                         break;
+                    case "--push-icon":   // --push-icon claude: that pet pushes her own icon target (only if you granted it)
+                    case "--open-icon":   // --open-icon claude: that pet goes to open it (asks first unless granted otherwise)
+                        if (i + 1 < args.Length)
+                        {
+                            int pi = Array.IndexOf(AgentOrder, args[i + 1].ToLowerInvariant());
+                            if (pi >= 0) return (args[i] == "--push-icon" ? PushIconBase : OpenIconBase) + pi;
+                        }
+                        break;
+                    case "--talk-now": return TalkNow;   // one model banter call now (only if you switched it on)
                     case "--simulate":
                         if (i + 1 < args.Length)
                         {

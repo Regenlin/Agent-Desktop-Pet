@@ -127,3 +127,11 @@ Antigravity hooks（`~/.gemini/config/hooks.json`）：SessionStart、PreInvocat
 - 代码：`src/Core/Usage.cs`（解析、合并、提醒、汇报节奏）、`src/App/PetAppContext.Usage.cs`（读取、菜单、气泡、对话框提醒）。状态存 `%APPDATA%\AgentDesktopPet\usage-state.json`。
 - 提醒：窗口 80%（可调 70/90）和 95% 各一次，用完一次，每个重置周期重新计；DeepSeek 余额 ≤ ¥5（可调）和 ≤ ¥1 各一次，充值后重新计。超过一天的旧数据只显示不提醒。
 - 汇报：角色工作中、数据一小时内更新过时，每 20 分钟最多一次（托盘可调/关），角色之间至少隔 3 分钟。
+
+## 企划第三阶段核对（2026-12-17）
+
+- 桌面写入：通过 Shell 的 IFolderView2（桌面 ShellView）读位置，`SelectAndPositionItems(SVSI_POSITIONITEM)` 挪一个项目，写完立刻读回核对。实测本机桌面“对齐到网格”打开时，程序逐步挪动不会被吸回网格；开着“自动排列图标”时一律不动手。
+- 本机实测：测试快捷方式按 20 px 一步挪 115 px，6 步，每步约 25 ms；带着过期的“上一步位置”去挪会被拒绝。图标被窗口挡住时推和打开都会拒绝并说明原因。
+- 模型调用：`claude -p --output-format json --tools "" --strict-mcp-config --no-session-persistence --disable-slash-commands --setting-sources project,local --model haiku`（`--bare` 不能用 OAuth 登录，所以不用）；`codex exec --ephemeral --skip-git-repo-check --ignore-user-config --ignore-rules -s read-only --output-schema … -o …`。两者都在空的临时目录里跑，提示词从 stdin 进。
+- 隔离：调用进程带 `AGENTPET_AUTOTALK=1`，hook 程序见到它直接退出；`AGENTPET_PIPE` 指向一个没人听的管道，DSH 插件也不会上报；桌宠自己启动的 Agent 进程不会召唤角色。
+- 测试时用 `AGENTPET_TALK_EXE` 指向一个假 CLI，没有发起真实模型调用；真实调用要等你同意后再试。

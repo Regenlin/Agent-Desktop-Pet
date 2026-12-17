@@ -208,6 +208,14 @@ namespace AgentPet.App
         {
             whyNot = null;
             if (DesktopOpsPaused) { whyNot = "已全部暂停"; return false; }
+            if (path == null)   // her own icon target (used by the --open-icon command)
+            {
+                string configured;
+                _settings.IconTargets.TryGetValue(pet.Instance.AgentType, out configured);
+                var own = IconTargets.Resolve(pet.Instance.AgentType, configured, DesktopIcons.Read().Icons);
+                if (own == null) { whyNot = "桌面上找不到她的快捷方式"; return false; }
+                path = own.ParsingName;
+            }
             var gate = DesktopGate.Check(Ops, _deviceId, DesktopOp.Open, path, who);
             if (gate.Verdict == GateVerdict.Deny) { whyNot = gate.Reason; return false; }
             if (!pet.CanTrip || pet.OnIconTrip) { whyNot = "她现在走不开"; return false; }
@@ -353,7 +361,7 @@ namespace AgentPet.App
                 m.DropDownItems.Add(auto);
             }
             m.DropDownItems.Add(new ToolStripSeparator());
-            var open = _journal.Open;
+            var open = _journal == null ? new List<IconMoveRecord>() : _journal.Open;   // the first menu is built before the journal is loaded
             m.DropDownItems.Add(new ToolStripMenuItem("恢复被挪动的图标（" + open.Count + "）", null, (s, e) => RestoreIcons(_journal.Open, false)) { Enabled = open.Count > 0 });
             m.DropDownItems.Add(new ToolStripMenuItem("查看操作记录", null, (s, e) => ShowIconLog()));
             if (Ops.Consented && !active) m.DropDownItems.Add(new ToolStripMenuItem("（授权来自另一台设备或旧设置，需要重新确认才生效）") { Enabled = false });

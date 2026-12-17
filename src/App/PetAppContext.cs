@@ -124,6 +124,16 @@ namespace AgentPet.App
                     .OrderBy(p => Math.Abs(p.Left - me.Left) + Math.Abs(p.Top - me.Top)).FirstOrDefault();
                 if (me != null && other != null && !TryHighFive(me, other, "menu")) Log.Info("high five command: " + type + " can't go now");
             }
+            else if (code >= RemoteCommands.PushIconBase && code < RemoteCommands.OpenIconBase + RemoteCommands.AgentOrder.Length)
+            {
+                bool push = code < RemoteCommands.OpenIconBase;
+                var type = RemoteCommands.AgentOrder[code - (push ? RemoteCommands.PushIconBase : RemoteCommands.OpenIconBase)];
+                var me = _pets.Values.FirstOrDefault(p => p.Instance.AgentType == type && p.Visible && !p.IsClosing);
+                string no = "no such pet";
+                bool ok = me != null && (push ? TryIconPush(me, null, OpInitiator.User, "menu", out no) : TryIconOpen(me, null, OpInitiator.User, out no));
+                Log.Info((push ? "push" : "open") + " icon command: " + type + (ok ? " started" : " not started: " + no));
+            }
+            else if (code == RemoteCommands.TalkNow) { _talkForce = true; _lastTalkCheck = 0; }
         }
 
         // ---------------- process monitor ----------------
