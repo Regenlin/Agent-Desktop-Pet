@@ -30,6 +30,108 @@ namespace AgentPet.App
             public bool BreakBeforeNext;   // after a note from the connector
             public bool NewCardNext;       // after a confirmation card: keep the order readable
             public bool UsedBubble;        // some of the reply was said in the bubble over her head
+            public TypingAnim Typing;      // her typing animation while the task runs (instead of progress text)
+        }
+
+        /// <summary>The character's "working" animation for a target (null if none): shown in the card while she works.</summary>
+        public Func<ChatTarget, AnimationInfo> WorkingAnimation;
+        private readonly Dictionary<string, TypingFrames> _typingFrames = new Dictionary<string, TypingFrames>();   // anim key → frames
+
+        internal class TypingFrames { public Bitmap[] Frames; public int[] Durations; public bool Loading; }
+
+        /// <summary>A small looping picture: her typing frames, drawn at the dialog's DPI.</summary>
+        internal class TypingAnim : Control
+        {
+            private TypingFrames _f;
+            private int _i;
+            private readonly System.Windows.Forms.Timer _t = new System.Windows.Forms.Timer();
+            public TypingAnim(int px)
+            {
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
+                BackColor = Color.Transparent;
+                Size = new Size(px, px);
+                Margin = new Padding(0, 0, 6, 0);
+                Visible = false;
+                _t.Tick += (s, e) => { if (_f == null || _f.Frames.Length == 0) return; _i = (_i + 1) % _f.Frames.Length; _t.Interval = Math.Max(40, _f.Durations[_i]); Invalidate(); };
+            }
+            public string Key;
+            public bool HasFrames { get { return _f != null; } }
+            public void SetFrames(TypingFrames f) { _f = f; _i = 0; Invalidate(); }
+            public bool Running { get { return _t.Enabled; } }
+            public void Run(bool on)
+            {
+                Visible = on && _f != null;
+                if (Visible && !_t.Enabled) { _t.Interval = Math.Max(40, _f.Durations[0]); _t.Start(); }
+                if (!Visible) _t.Stop();
+            }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                if (_f == null || _f.Frames.Length == 0) return;
+                e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                e.Graphics.DrawImage(_f.Frames[_i % _f.Frames.Length], ClientRectangle);
+            }
+            protected override void Dispose(bool disposing) { if (disposing) _t.Dispose(); base.Dispose(disposing); }
+        }
+
+        /// <summary>Gives the card her typing frames once decoded (decoded once per character, off the UI thread).</summary>
+        private void AttachTyping(Turn turn)
+        {
+            if (turn.Typing == null || turn.Typing.HasFrames || WorkingAnimation == null) return;
+            AnimationInfo anim;
+            try { anim = WorkingAnimation(turn.Target); } catch (Exception) { anim = null; }
+            if (anim == null || anim.FrameFiles.Count == 0) return;
+            var key = anim.CharacterId + "/" + anim.State;
+            turn.Typing.Key = key;
+            TypingFrames f;
+            if (_typingFrames.TryGetValue(key, out f))
+            {
+                if (!f.Loading) { turn.Typing.SetFrames(f); ShowTyping(turn); }
+                return;
+            }
+            f = new TypingFrames { Loading = true };
+            _typingFrames[key] = f;
+            int px = turn.Typing.Width;
+            var files = anim.FrameFiles.ToArray();
+            var durs = Enumerable.Range(0, files.Length).Select(i => i < anim.FrameDurationsMs.Count ? anim.FrameDurationsMs[i] : 100).ToArray();
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                Bitmap[] frames = null;
+                try
+                {
+                    frames = files.Select(file =>
+                    {
+                        using (var ms = new MemoryStream(File.ReadAllBytes(file)))
+                        using (var src = new Bitmap(ms))
+                        {
+                            var dst = new Bitmap(px, px, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                            using (var g = Graphics.FromImage(dst))
+                            {
+                                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                                g.DrawImage(src, new Rectangle(0, 0, px, px));
+                            }
+                            return dst;
+                        }
+                    }).ToArray();
+                }
+                catch (Exception ex) { Log.Error("chat typing frames: " + ex.Message); }
+                if (!IsHandleCreated || IsDisposed) return;
+                BeginInvoke((Action)(() =>
+                {
+                    if (frames == null) { _typingFrames.Remove(key); return; }
+                    f.Frames = frames; f.Durations = durs; f.Loading = false;
+                    foreach (var t in _turns.Values.Where(x => x.Typing != null && !x.Typing.HasFrames && x.Typing.Key == key)) { t.Typing.SetFrames(f); ShowTyping(t); }
+                }));
+            });
+        }
+
+        private void ShowTyping(Turn t)
+        {
+            bool on = t.UserEntry.State == "running" && t.Typing.HasFrames;
+            bool was = t.Typing.Running;
+            t.Typing.Run(on);
+            t.UserState.Visible = !on;
+            if (on && !was && _turns.ContainsValue(t)) ScrollToEnd();   // the card grew: keep her in view
         }
 
         /// <summary>A target was @-mentioned: sent=false while typing ("？"), true when the message went out ("！").</summary>
@@ -79,11 +181,24 @@ namespace AgentPet.App
         /// <summary>A connector reported a real state for (target, session, model). The pet shows it.</summary>
         public event Action<ChatTarget, string, string, EventKind> PetState;
 
-        public ChatForm(PetSettings settings, Action saveSettings, ChatStore store)
+        private readonly TaskHostClient _host;   // 任务托管; null = tasks run inside the pet
+        private readonly Label _busyBanner;
+        private readonly Dictionary<string, Turn> _deferred = new Dictionary<string, Turn>();       // unfinished at last exit: waiting for the host
+        private readonly Dictionary<string, List<ChatEntry>> _deferredReplies = new Dictionary<string, List<ChatEntry>>();
+        private System.Windows.Forms.Timer _deferTimer;
+
+        public ChatForm(PetSettings settings, Action saveSettings, ChatStore store, string taskHostKey = null, string logDir = null)
         {
             _settings = settings;
             _saveSettings = saveSettings;
             _store = store;
+            if (taskHostKey != null && TaskHostClient.Available)
+            {
+                _host = new TaskHostClient(taskHostKey, logDir ?? Path.GetTempPath());
+                _host.Snapshot += OnHostSnapshot;
+                _host.Event += (target, turnId, e) => { var h = HostedFor(target); if (h != null) h.FromHost(turnId, e); };
+                _host.Disconnected += () => { foreach (var h in _conns.Values.OfType<HostedConnector>()) h.HostLost(); };
+            }
             Text = "date and ai · 对话";
             Font = _font;
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -95,17 +210,19 @@ namespace AgentPet.App
             ShowInTaskbar = true;
             KeyPreview = true;
 
-            foreach (var c in new AgentConnector[] { new ClaudeConnector(), new CodexConnector(), new DshConnector(), new GeminiConnector(), new AntigravityConnector() })
+            foreach (var local in new AgentConnector[] { new ClaudeConnector(), new CodexConnector(), new DshConnector(), new GeminiConnector(), new AntigravityConnector() })
             {
+                var c = _host != null && !(local is GeminiConnector) ? new HostedConnector(local, _host) : local;
                 _conns[c.Target.Id] = c;
                 c.Event += (conn, e) => { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => OnConnEvent(conn, e))); };
             }
 
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(8) };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(8) };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));   // never wider than the window
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(root);
 
@@ -134,7 +251,16 @@ namespace AgentPet.App
             _list.Resize += (s, e) => Relayout();
             root.Controls.Add(_list, 0, 2);
 
-            // Row 3: input
+            // Row 3: while a task runs — please keep this window open
+            _busyBanner = new Label
+            {
+                AutoSize = true, Visible = false, Dock = DockStyle.Fill, Font = _small, UseMnemonic = false,
+                ForeColor = Color.FromArgb(138, 74, 0), BackColor = Color.FromArgb(255, 240, 200),
+                Padding = new Padding(8, 5, 8, 5), Margin = new Padding(0, 6, 0, 0)
+            };
+            root.Controls.Add(_busyBanner, 0, 3);
+
+            // Row 4: input
             var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true, Margin = new Padding(0, 6, 0, 0) };
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -149,7 +275,7 @@ namespace AgentPet.App
             var hint = new Label { Text = "@角色 消息　Enter 发送，Shift+Enter 换行。" + (_settings.ChatKeepHistory ? "记录只存在本机：" + Path.GetDirectoryName(_store.Path) : "（已关闭保存记录）"), AutoSize = false, AutoEllipsis = true, Dock = DockStyle.Fill, Height = 22, ForeColor = Color.DimGray, Font = _small };
             bottom.Controls.Add(hint, 0, 1);
             bottom.SetColumnSpan(hint, 2);
-            root.Controls.Add(bottom, 0, 3);
+            root.Controls.Add(bottom, 0, 4);
 
             _complete = new ListBox { Visible = false, Font = _font, IntegralHeight = true, Height = 120, Width = 220 };
             _complete.Click += (s, e) => AcceptCompletion();
@@ -157,7 +283,13 @@ namespace AgentPet.App
             _complete.BringToFront();
 
             Activated += (s, e) => { if (_recheckOnActivate) { _recheckOnActivate = false; _status.Clear(); RefreshStatus(); } };
-            FormClosing += (s, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
+            FormClosing += (s, e) =>
+            {
+                if (e.CloseReason != CloseReason.UserClosing) return;
+                e.Cancel = true;
+                if (AnyBusy && !ConfirmCloseWhileBusy()) return;
+                Hide();
+            };
             RestoreHistory();
             RefreshStatus();
         }
@@ -211,6 +343,141 @@ namespace AgentPet.App
             refresh.LinkClicked += (s, e) => { _status.Clear(); RefreshStatus(); };
             _statusBar.Controls.Add(refresh);
             _statusBar.ResumeLayout();
+            UpdateBusyBanner();
+        }
+
+        // ---------------- 任务运行中：请不要关闭对话框 ----------------
+        private string BusyNames()
+        {
+            return string.Join("、", _conns.Values.Where(c => c.Busy).Select(c => "@" + c.Target.Display).ToArray());
+        }
+
+        /// <summary>A running task can't survive closing the pet: no task host here, or this task had to run inside the pet.</summary>
+        public bool AnyRunningHere { get { return _conns.Values.Any(c => c.Busy && (!(c is HostedConnector) || ((HostedConnector)c).RunningHere)); } }
+
+        private void UpdateBusyBanner()
+        {
+            if (_busyBanner == null) return;
+            bool busy = AnyBusy;
+            if (busy)
+                _busyBanner.Text = "⚠ " + BusyNames() + " 正在跑任务：请不要关闭对话框，进度和确认请求都在这里。"
+                    + (AnyRunningHere ? "这个任务在桌宠里运行，退出桌宠会中断它。" : "万一桌宠被关掉，任务会在后台继续，重新打开桌宠后自动接回结果。");
+            _busyBanner.Visible = busy;
+        }
+
+        private bool ConfirmCloseWhileBusy()
+        {
+            var msg = BusyNames() + " 还在跑任务。\n\n建议不要关闭对话框：进度、需要你确认的操作和结果都显示在这里。\n\n仍然关闭吗？"
+                + (AnyRunningHere ? "\n（关闭对话框不会中断任务，但退出桌宠会。）" : "\n（任务会继续跑，完成后角色会在头顶告诉你。）");
+            return MessageBox.Show(this, msg, "任务运行中", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        }
+
+        /// <summary>Asked by the tray's 退出 while a task runs. True = go ahead.</summary>
+        public bool ConfirmExitWhileBusy()
+        {
+            if (!AnyBusy) return true;
+            var msg = BusyNames() + " 还在跑任务。\n\n" + (AnyRunningHere
+                ? "这个任务在桌宠里运行（后台任务程序不可用），退出桌宠会中断它。\n\n仍然退出吗？"
+                : "退出桌宠后任务会在后台继续跑，下次打开桌宠时自动接回结果。\n\n仍然退出吗？");
+            return MessageBox.Show(msg, "任务运行中", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        }
+
+        // ---------------- 任务托管: hand back tasks that kept running while the pet was closed ----------------
+        private HostedConnector HostedFor(string target)
+        {
+            AgentConnector c;
+            return target != null && _conns.TryGetValue(target, out c) ? c as HostedConnector : null;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (_host == null) { FinishDeferred(); return; }
+            _deferTimer = new System.Windows.Forms.Timer { Interval = 15000 };
+            _deferTimer.Tick += (s, a) => FinishDeferred();
+            _deferTimer.Start();
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                bool ok = _host.EnsureConnected(10000);
+                if (!ok && IsHandleCreated && !IsDisposed) BeginInvoke((Action)FinishDeferred);
+            });
+        }
+
+        /// <summary>Host thread: the host's turns, before any live event. UI work is queued ahead of the replayed events.</summary>
+        private void OnHostSnapshot(List<TaskHostClient.TurnSnapshot> snap)
+        {
+            if (!IsHandleCreated || IsDisposed) return;
+            BeginInvoke((Action)(() => AttachHandedBack(snap)));
+            foreach (var t in snap)
+            {
+                var h = HostedFor(t.Target);
+                if (h == null) continue;
+                if (h.Busy && h.TurnId == t.TurnId) continue;   // a reconnect while this pet still follows it
+                if (!string.IsNullOrEmpty(t.Session)) h.SessionId = t.Session;
+                h.Resume(t);
+            }
+        }
+
+        private void AttachHandedBack(List<TaskHostClient.TurnSnapshot> snap)
+        {
+            foreach (var t in snap)
+            {
+                var target = ChatTargets.Find(t.Target);
+                if (target == null || HostedFor(t.Target) == null) continue;
+                Turn existing;
+                if (_turns.TryGetValue(t.Target, out existing) && existing.UserEntry.TurnId == t.TurnId) continue;
+                Turn turn;
+                if (_deferred.TryGetValue(t.TurnId, out turn))
+                {
+                    _deferred.Remove(t.TurnId);
+                    _deferredReplies.Remove(t.TurnId);
+                    _store.Log.Entries.RemoveAll(x => x.Kind == "agent" && x.TurnId == t.TurnId);   // the replay writes it again
+                }
+                else
+                {
+                    // Sent before the pet closed, but not in the saved history (history off or cleared).
+                    turn = new Turn { Target = target };
+                    turn.UserEntry = new ChatEntry { Kind = "user", Target = target.Id, Text = "（桌宠关闭前发出的任务）", State = "running", Time = DateTime.Now, TurnId = t.TurnId };
+                    _store.Log.Entries.Add(turn.UserEntry);
+                    AddUserCard(turn, "");
+                }
+                _turns[t.Target] = turn;
+                SetTurnState(turn, "running", t.Finished ? "桌宠关闭期间已经跑完，结果已接回" : "运行中（桌宠关闭期间一直在后台跑，已接回）");
+                Log.Info("chat: task for " + t.Target + " handed back by the task host" + (t.Finished ? " (finished)" : ""));
+            }
+            if (snap.Count > 0)
+            {
+                AddNote("接回了 " + string.Join("、", snap.Select(t => { var x = ChatTargets.Find(t.Target); return "@" + (x == null ? t.Target : x.Display); }).Distinct().ToArray())
+                        + " 在桌宠关闭期间继续跑的任务。", false);
+                if (!Visible) Show();
+            }
+            FinishDeferred();
+            DrawStatus();
+        }
+
+        /// <summary>Unfinished turns the host doesn't know (or no host): they were really cut off.</summary>
+        private void FinishDeferred()
+        {
+            if (_deferTimer != null) { _deferTimer.Stop(); _deferTimer.Dispose(); _deferTimer = null; }
+            if (_deferred.Count == 0) return;
+            foreach (var kv in _deferred.ToList())
+            {
+                var turn = kv.Value;
+                turn.UserEntry.State = "interrupted";
+                turn.UserState.Text = StateLabel("interrupted");
+                turn.Stop.Visible = false;
+                List<ChatEntry> replies;
+                if (_deferredReplies.TryGetValue(kv.Key, out replies))
+                    foreach (var en in replies)
+                    {
+                        if (!_settings.ChatRepliesInDialog) AddDoneLine(turn.Target, en.Text, true, en.Time, false);
+                        else AddAgentCard(turn.Target, en.Text, en.Time);
+                    }
+            }
+            _deferred.Clear();
+            _deferredReplies.Clear();
+            Persist();
+            AddNote("上次有消息在桌宠退出时还没完成，后台也没有接着跑，已标为“中断”。", true);
         }
 
         // ---------------- sending ----------------
@@ -243,6 +510,8 @@ namespace AgentPet.App
             Persist();
             var mh = Mention;
             if (mh != null) mh(t, ModelFor(conn), true);
+            var hosted = conn as HostedConnector;
+            if (hosted != null) hosted.TurnId = turn.UserEntry.TurnId;
             try { conn.Send(parsed.Body, dir); }
             catch (Exception ex) { OnConnEvent(conn, new ConnEvent(ConnKind.Error, ex.Message)); }
             DrawStatus();
@@ -253,6 +522,8 @@ namespace AgentPet.App
             Turn turn;
             _turns.TryGetValue(conn.Target.Id, out turn);
             var kind = e.PetKind;
+            // A dialog task just shows her typing away the whole time (no separate thinking pose).
+            if (kind == EventKind.Thinking) kind = EventKind.Working;
             if (kind != null && !string.IsNullOrEmpty(conn.SessionId))
             {
                 var h = PetState;
@@ -295,7 +566,7 @@ namespace AgentPet.App
                     case ConnKind.Thinking: case ConnKind.TextDelta: case ConnKind.Text: case ConnKind.PermissionResolved:
                         state = "running"; label = "运行中…"; break;
                     case ConnKind.Working:
-                        state = "running"; label = "运行中：" + (turn.LastTool ?? "使用工具"); break;
+                        state = "running"; label = "运行中…"; break;
                     case ConnKind.Permission: state = "waiting"; label = "等待你确认"; break;
                     case ConnKind.Done: state = "done"; label = "完成"; break;
                     case ConnKind.Cancelled: state = "cancelled"; label = "已取消"; break;
@@ -305,16 +576,22 @@ namespace AgentPet.App
                 if (state != null) SetTurnState(turn, state, label);
                 if (e.Kind == ConnKind.Done || e.Kind == ConnKind.Error || e.Kind == ConnKind.AuthError || e.Kind == ConnKind.Cancelled)
                 {
+                    var full = string.Join("\n\n", _store.Log.Entries.Where(x => x.Kind == "agent" && x.TurnId == turn.UserEntry.TurnId && !string.IsNullOrEmpty(x.Text)).Select(x => x.Text).ToArray());
                     if (e.Kind == ConnKind.Done)
                     {
-                        if (turn.UsedBubble && turn.Reply.Length > 0 && !turn.NewCardNext) Say(conn, turn.Reply.ToString(), true);   // stays a while, then goes
+                        if (BubbleMode)
+                        {
+                            // No running commentary while she works: the reply is said once, when she's done.
+                            turn.UsedBubble = full.Length > 0 && Say(conn, full, true);   // stays a while, then goes
+                            if (!turn.UsedBubble) { Say(conn, null, true); if (full.Length > 0) AddAgentCard(turn.Target, full); }
+                        }
                         else Say(conn, null, true);
-                        var full = string.Join("\n\n", _store.Log.Entries.Where(x => x.Kind == "agent" && x.TurnId == turn.UserEntry.TurnId && !string.IsNullOrEmpty(x.Text)).Select(x => x.Text).ToArray());
                         AddDoneLine(turn.Target, full, turn.UsedBubble, DateTime.Now, true);
                     }
                     else
                     {
                         Say(conn, null, true);
+                        if (BubbleMode && full.Length > 0) AddDoneLine(turn.Target, full, true, DateTime.Now, false);   // what she had said so far
                         if (e.Kind == ConnKind.Cancelled) AddNote(conn.Target.Display + " 已停止。", false);
                         else AddNote(conn.Target.Display + " 这一轮没能完成：" + e.Text, true);
                     }
@@ -332,6 +609,12 @@ namespace AgentPet.App
             turn.UserState.Text = label;
             turn.UserState.ForeColor = state == "error" ? Color.Firebrick : state == "waiting" ? Color.DarkGoldenrod : state == "done" ? Color.SeaGreen : Color.DimGray;
             turn.Stop.Visible = state == "running" || state == "waiting" || state == "sent";
+            // While she works: just her typing animation, no running report of what she is doing.
+            if (turn.Typing != null)
+            {
+                if (state == "running") AttachTyping(turn);
+                ShowTyping(turn);
+            }
         }
 
         private void ShowReply(AgentConnector conn, Turn turn)
@@ -342,8 +625,9 @@ namespace AgentPet.App
                 _store.Log.Entries.Add(turn.AgentEntry);
             }
             turn.AgentEntry.Text = turn.Reply.ToString();
-            // Face to face: she says it over her head. Only when nobody can (hidden, not on the desktop) it goes here.
-            if (turn.AgentText == null && Say(conn, turn.AgentEntry.Text, false)) { turn.UsedBubble = true; return; }
+            // Face to face: while she works she just types (no running commentary); the reply is said over her
+            // head when the task is done (see OnConnEvent). Only when nobody can say it does it go here.
+            if (BubbleMode) return;
             if (turn.AgentText == null) turn.AgentText = AddAgentCard(turn.Target, "");
             turn.AgentText.Text = turn.AgentEntry.Text;
             ScrollToEnd();
@@ -400,6 +684,8 @@ namespace AgentPet.App
             turn.Stop = new LinkLabel { Text = "停止", AutoSize = true, Font = _small };
             var conn = _conns[turn.Target.Id];
             turn.Stop.LinkClicked += (s, e) => { turn.Stop.Enabled = false; conn.Cancel(); };
+            turn.Typing = new TypingAnim(LogicalToDeviceUnits(96));
+            stateRow.Controls.Add(turn.Typing);
             stateRow.Controls.Add(turn.UserState);
             stateRow.Controls.Add(turn.Stop);
             flow.Controls.Add(stateRow);
@@ -489,7 +775,17 @@ namespace AgentPet.App
                 if (t == null) continue;
                 if (en.Kind == "user")
                 {
-                    if (en.State == "sent" || en.State == "running" || en.State == "waiting") { en.State = "interrupted"; interrupted = true; }
+                    bool unfinished = en.State == "sent" || en.State == "running" || en.State == "waiting";
+                    if (unfinished && _host != null && en.TurnId != null)
+                    {
+                        // Maybe still running in the task host: wait for it before calling it interrupted.
+                        var dt = new Turn { Target = t, UserEntry = en };
+                        AddUserCard(dt, "正在接回后台任务…");
+                        dt.Stop.Visible = false;
+                        _deferred[en.TurnId] = dt;
+                        continue;
+                    }
+                    if (unfinished) { en.State = "interrupted"; interrupted = true; }
                     var turn = new Turn { Target = t, UserEntry = en };
                     AddUserCard(turn, StateLabel(en.State));
                     turn.Stop.Visible = false;
@@ -497,6 +793,12 @@ namespace AgentPet.App
                 }
                 else if (en.Kind == "nudge") AddNudgeCard(t, en.Text, en.Time);
                 else if (en.Kind == "usage") AddNudgeCard(t, en.Text, en.Time, true);
+                else if (en.Kind == "agent" && en.TurnId != null && _deferred.ContainsKey(en.TurnId))
+                {
+                    List<ChatEntry> list;
+                    if (!_deferredReplies.TryGetValue(en.TurnId, out list)) _deferredReplies[en.TurnId] = list = new List<ChatEntry>();
+                    list.Add(en);
+                }
                 else if (en.Kind == "agent")
                 {
                     if (!_settings.ChatRepliesInDialog) AddDoneLine(t, en.Text, true, en.Time, false);
@@ -686,7 +988,12 @@ namespace AgentPet.App
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) foreach (var c in _conns.Values) try { c.Dispose(); } catch (Exception) { }
+            if (disposing)
+            {
+                foreach (var c in _conns.Values) try { c.Dispose(); } catch (Exception) { }   // tasks in the host keep running
+                if (_host != null) _host.Dispose();
+                if (_deferTimer != null) _deferTimer.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

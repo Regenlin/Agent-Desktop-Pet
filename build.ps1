@@ -35,6 +35,11 @@ Write-Host 'Building bin\AgentPetMcp.exe (stdio MCP server: pet_react only) ...'
 & $csc @common /target:exe "/out:$bin\AgentPetMcp.exe" /main:AgentPet.Mcp.McpMain @core @mcp
 if ($LASTEXITCODE -ne 0) { throw 'mcp build failed' }
 
+$taskhost = @(Get-ChildItem (Join-Path $root 'src\Host') -Filter *.cs | ForEach-Object { $_.FullName }) + (Join-Path $root 'src\App\Connectors.cs')
+Write-Host 'Building bin\AgentPetTaskHost.exe (runs chat-dialog tasks so they outlive the pet) ...'
+& $csc @common /target:winexe "/out:$bin\AgentPetTaskHost.exe" /main:AgentPet.TaskHost.TaskHostMain @core @taskhost
+if ($LASTEXITCODE -ne 0) { throw 'task host build failed' }
+
 Write-Host 'Building bin\AgentDesktopPet.exe ...'
 & $csc @common "/lib:$(Join-Path (Split-Path $csc) 'WPF')" /r:UIAutomationClient.dll /r:UIAutomationTypes.dll /r:WindowsBase.dll /target:winexe "/out:$bin\AgentDesktopPet.exe" @core @app
 if ($LASTEXITCODE -ne 0) { throw 'app build failed' }

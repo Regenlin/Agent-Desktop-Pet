@@ -70,14 +70,17 @@ namespace AgentPet.App
                     if (n > 0) Log.Info("shake-dizzy animations: " + n + " from " + shake);
                 }
                 catch (Exception ex) { Log.Error("shake-dizzy add-on not loaded: " + ex.Message); }
-                try
+                // Extension packs, oldest first, read in place: v5 第二阶段增补 (mention reactions, speaking, Gemini's
+                // summon / supervise), v6 上下行走增补 (walk_up / walk_down), ...
+                foreach (var ext in AssetCatalog.FindExtensionRoots("角色动作素材_", Path.GetDirectoryName(root)))
                 {
-                    // Add-on: 第二阶段增补 (mention reactions, speaking, Gemini's summon / supervise), read in place.
-                    var ext = AssetCatalog.FindExtensionRoot("角色动作素材_", Path.GetDirectoryName(root));
-                    int n = catalog.ApplyPatch(ext, AssetCatalog.ExtensionManifest);
-                    if (n > 0) Log.Info("extension animations: " + n + " from " + ext);
+                    try
+                    {
+                        int n = catalog.ApplyPatch(ext, AssetCatalog.ExtensionManifest);
+                        if (n > 0) Log.Info("extension animations: " + n + " from " + ext);
+                    }
+                    catch (Exception ex) { Log.Error("extension animations not loaded from " + ext + ": " + ex.Message); }
                 }
-                catch (Exception ex) { Log.Error("extension animations not loaded: " + ex.Message); }
                 SettingsStore.Save(settingsPath, settings); // writes defaults on first run
 
                 var ctx = new PetAppContext(settingsPath, settings, catalog);

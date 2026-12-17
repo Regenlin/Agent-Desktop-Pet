@@ -48,6 +48,8 @@ namespace AgentPet.Core
         public bool EncourageEnabled { get; set; }
         /// <summary>Share of idle walks that become an encouragement visit when someone is working.</summary>
         public double EncourageShare { get; set; }
+        /// <summary>Share of greetings (and bumps) that become a high-five (interact_highfive) instead of a wave.</summary>
+        public double HighFiveShare { get; set; }
 
         /// <summary>Idle pets sometimes go and sit on the chat input box in their own agent's window.</summary>
         public bool InputBoxEnabled { get; set; }
@@ -145,6 +147,7 @@ namespace AgentPet.Core
             CelebrationsEnabled = true;
             EncourageEnabled = true;
             EncourageShare = 0.5;
+            HighFiveShare = 0.5;
             InputBoxEnabled = true;
             InputBoxShare = 0.3;
             InputBoxAutoEnabled = true;
@@ -267,6 +270,7 @@ namespace AgentPet.Core
             if (MoveModeByAgent == null) MoveModeByAgent = new Dictionary<string, string>();
             if (IdleModeByAgent == null) IdleModeByAgent = new Dictionary<string, string>();
             if (EncourageShare < 0 || EncourageShare > 1) EncourageShare = d.EncourageShare;
+            if (HighFiveShare < 0 || HighFiveShare > 1) HighFiveShare = d.HighFiveShare;
             if (InputBoxShare < 0 || InputBoxShare > 1) InputBoxShare = d.InputBoxShare;
             if (InputBoxAutoChance < 0 || InputBoxAutoChance > 1) InputBoxAutoChance = d.InputBoxAutoChance;
             if (InputBoxAutoSeconds < 1 || InputBoxAutoSeconds > 3600) InputBoxAutoSeconds = d.InputBoxAutoSeconds;

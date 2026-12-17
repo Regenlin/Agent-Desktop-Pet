@@ -1282,8 +1282,18 @@ namespace AgentPet.App
             _swing.Update(hold != null ? hold.Personality : null, _cursorVx, d, _charPx);
         }
 
-        private AnimationInfo WalkAnim(int dir)
+        /// <summary>
+        /// The walk cycle for a heading: walk_up (back view) / walk_down (front view) when <paramref name="vert"/> asks
+        /// for one and the pack has it (v6 上下行走增补), otherwise walk_left / walk_right by <paramref name="dir"/>.
+        /// </summary>
+        private AnimationInfo WalkAnim(int dir, int vert = 0)
         {
+            if (vert != 0)
+            {
+                var up = vert < 0 ? "walk_up" : "walk_down";
+                try { if (_catalog.HasAnimation(Character.Id, up)) return _catalog.GetAnimation(Character.Id, up); }
+                catch (Exception) { }
+            }
             var state = dir < 0 ? "walk_left" : "walk_right";
             try { return _catalog.HasAnimation(Character.Id, state) ? _catalog.GetAnimation(Character.Id, state) : null; }
             catch (Exception) { return null; }
@@ -1296,6 +1306,8 @@ namespace AgentPet.App
 
         private double WalkSpeed(AnimationInfo a)
         {
+            // walk_up / walk_down carry no speed of their own: keep the side walk's pace so turning doesn't change it.
+            if (a.RecommendedSpeedPxPerSec <= 0) { var side = WalkAnim(_walkDir != 0 ? _walkDir : 1); if (side != null && side != a) a = side; }
             return Walker.SpeedPxPerSec(a.RecommendedSpeedPxPerSec, a.Width, _charPx) * _settings.WalkSpeedScale
                 * (_following ? FollowPlanner.SpeedFactor : 1.0);
         }
@@ -1374,7 +1386,7 @@ namespace AgentPet.App
                 _walkTX = target[0]; _walkTY = target[1];
                 _plannedDir = Walker.Facing(_walkTX - Left, _walkTY - Top, _lastWalkDir != 0 ? _lastWalkDir : (_rngFacing.NextDouble() < 0.5 ? -1 : 1));
             }
-            var walk = WalkAnim(_plannedDir);
+            var walk = WalkAnim(_plannedDir, Walker.Vertical(_walkTX - Left, _walkTY - Top, 0));
             if (walk != null && !Ready(walk) && nowMs - _nextWalkCheckMs < 3000) return;   // still decoding
             _forcedWalk = false;
             StartWalk(nowMs, _plannedDir);
@@ -1435,9 +1447,7 @@ namespace AgentPet.App
             if (g == null) { StopWalk(nowMs, true); return false; }
             _walkTX = g.X; _walkTY = g.Y;
             if (g.Area != null) _walkArea = g.Area;
-            _walkUntilMs = nowMs + 60000;
-            int dir = Walker.Facing(_walkTX - _walkX, _walkTY - _walkY, _walkDir);
-            if (dir != _walkDir && WalkAnim(dir) != null) { _walkDir = dir; _overlay = null; }
+            _walkUntilMs = nowMs + 60000;   // AdvanceWalk turns her toward the new goal
             return true;
         }
 
@@ -1445,24 +1455,53 @@ namespace AgentPet.App
         {
             _plannedDir = 0;
             _walkDir = dir;
-            if (WalkAnim(_walkDir) == null) { _nextWalkCheckMs = nowMs + _walkSched.NextDelayMs(); return; }
+            _walkVert = Walker.Vertical(_walkTX - Left, _walkTY - Top, 0);
+            var anim = WalkAnim(_walkDir, _walkVert);
+            if (anim == null) { _nextWalkCheckMs = nowMs + _walkSched.NextDelayMs(); return; }
+            PreloadWalks();
             _walking = true;
             _walkX = Left;
             _walkY = Top;
             _lastMoveMs = nowMs;
             _overlay = null;
+            _overlayMirror = false;   // a mirrored wave / high-five / cheer must not flip the walk (she'd walk backwards)
             // Time cap only as a safety net; normally the walk ends on arrival.
-            double speed = WalkSpeed(WalkAnim(dir));
+            double speed = WalkSpeed(anim);
             double dist = Math.Sqrt((_walkTX - Left) * (_walkTX - Left) + (_walkTY - Top) * (_walkTY - Top));
             _walkUntilMs = nowMs + (long)(dist / Math.Max(1, speed) * 1000) + (_following ? 60000 : 5000);
-            Log.Info("walk start " + Instance.AgentType + " pid=" + Instance.Pid + " from " + Left + "," + Top + " to " + (int)_walkTX + "," + (int)_walkTY + " facing=" + _walkDir + (_trip != null ? " (icon visit)" : _visiting ? " (visit)" : _following ? " (follow)" : _forcedWalk ? " (make room)" : ""));
+            Log.Info("walk start " + Instance.AgentType + " pid=" + Instance.Pid + " from " + Left + "," + Top + " to " + (int)_walkTX + "," + (int)_walkTY + " facing=" + _walkDir + " anim=" + anim.State + (_trip != null ? " (icon visit)" : _visiting ? " (visit)" : _following ? " (follow)" : _forcedWalk ? " (make room)" : ""));
+        }
+
+        private int _walkVert;   // -1 walk_up, +1 walk_down, 0 side walk
+
+        /// <summary>The walk cycle for the way she is heading now (re-aimed every step, so a moving goal turns her too).</summary>
+        private AnimationInfo CurrentWalkAnim()
+        {
+            double dx = _walkTX - _walkX, dy = _walkTY - _walkY;
+            int dir = Walker.Facing(dx, dy, _walkDir), vert = Walker.Vertical(dx, dy, _walkVert);
+            var cur = WalkAnim(_walkDir, _walkVert);
+            if (dir == _walkDir && vert == _walkVert) return cur;
+            var next = WalkAnim(dir, vert);
+            if (next == null) return cur;
+            // Turn at once. If the new cycle isn't decoded yet, AdvanceWalk waits for it (Ready() starts the decode)
+            // instead of carrying on with the old cycle — that showed her walking backwards for a moment.
+            if (_settings.TraceEvents) Log.Info("walk turn " + Instance.AgentType + " -> " + next.State + (Ready(next) ? "" : " (waiting for frames)"));
+            _walkDir = dir; _walkVert = vert;
+            return next;
+        }
+
+        /// <summary>Starts decoding every walk cycle, so turning mid-walk (a moving goal, following the mouse) is instant.</summary>
+        private void PreloadWalks()
+        {
+            foreach (var a in new[] { WalkAnim(-1), WalkAnim(1), WalkAnim(1, -1), WalkAnim(1, 1) })
+                if (a != null) _cache.TryGet(a, _charPx);
         }
 
         private void AdvanceWalk(long nowMs)
         {
-            var anim = WalkAnim(_walkDir);
+            var anim = CurrentWalkAnim();
             if (!Ready(anim)) { _lastMoveMs = nowMs; return; }   // wait for frames; don't slide a still pose
-            if (_overlay != anim) { _overlay = anim; _overlayStill = false; _overlayStartMs = nowMs; }
+            if (_overlay != anim) { _overlay = anim; _overlayStill = false; _overlayMirror = false; _overlayStartMs = nowMs; }
             double x = _walkX, y = _walkY;
             bool arrived = Walker.StepToward(ref x, ref y, _walkTX, _walkTY, WalkSpeed(anim), (nowMs - _lastMoveMs) / 1000.0, _walkArea, Width, Height);
             _lastMoveMs = nowMs;
@@ -1606,7 +1645,7 @@ namespace AgentPet.App
             _scriptStartMs = nowMs;
             _scriptLenMs = InteractionCoordinator.ScriptLengthMs(beats);
             _bubbleFired = new bool[beats.Count];
-            foreach (var b in beats) _cache.TryGet(BeatAnim(b), _charPx);
+            foreach (var b in beats) { var ba = BeatAnim(b); if (ba != null) _cache.TryGet(ba, _charPx); }   // bubble-only beats have no animation
             return true;
         }
 
@@ -1649,6 +1688,7 @@ namespace AgentPet.App
             if (_script == null) return;
             _script = null;
             _overlay = null;
+            _overlayMirror = false;
             _lastFrameIndex = -1;
         }
 

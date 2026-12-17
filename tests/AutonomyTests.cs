@@ -147,6 +147,26 @@ namespace AgentPet.Tests
             }
         }
 
+        public static void TestSteepWalksUseUpDownViews()
+        {
+            Assert.Equal(-1, Walker.Vertical(-84, -449, 0), "mostly up → walk_up (back view)");
+            Assert.Equal(1, Walker.Vertical(80, 476, 0), "mostly down → walk_down (front view)");
+            Assert.Equal(0, Walker.Vertical(300, -100, 0), "mostly sideways → side walk");
+            Assert.Equal(0, Walker.Vertical(100, 110, 0), "about 45° → side walk");
+            Assert.Equal(1, Walker.Vertical(100, 110, 1), "already walking down: stays down until clearly sideways");
+            Assert.Equal(0, Walker.Vertical(100, 70, 1), "clearly sideways again → side walk");
+            Assert.Equal(-1, Walker.Vertical(3, 2, -1), "arrival jitter keeps the view");
+            // The vertical views never contradict the motion: up is always the back view, down the front view.
+            var rng = new Random(7);
+            for (int i = 0; i < 2000; i++)
+            {
+                double dx = rng.Next(-600, 601), dy = rng.Next(-600, 601);
+                int v = Walker.Vertical(dx, dy, rng.Next(3) - 1);
+                if (v != 0 && (Math.Abs(dx) >= Walker.FacingSlackPx || Math.Abs(dy) >= Walker.FacingSlackPx))
+                    Assert.True(Math.Sign(dy) == v, "up/down matches the move: dx=" + dx + " dy=" + dy);
+            }
+        }
+
         public static void TestPickTargetGoesEveryWayAndStaysInside()
         {
             var s = new WalkScheduler(new Random(5));
@@ -383,7 +403,7 @@ namespace AgentPet.Tests
             Assert.Equal(1, plans.Count, "near and free: greet");
             Assert.Equal(PairRule.IdleGreeting, plans[0].Rule, "rule");
             var anims = plans[0].BeatsA.Concat(plans[0].BeatsB).Where(b => b.Anim != null).Select(b => b.Anim).Distinct().ToList();
-            Assert.True(anims.All(a => a == "idle_look" || a == "idle_bounce"), "only existing v2 idle actions: " + string.Join(",", anims));
+            Assert.True(anims.All(a => a == "interact_wave" || a == "idle_bounce"), "a wave each, then a bounce (v4 gestures; without them the own animation shows): " + string.Join(",", anims));
             Assert.True(plans[0].BeatsA.Any(b => b.Bubble != null) && plans[0].BeatsB.Any(b => b.Bubble != null), "both say something");
         }
 

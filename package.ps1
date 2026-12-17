@@ -8,7 +8,7 @@ $stage = Join-Path $OutDir $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
-foreach ($exe in 'AgentDesktopPet.exe', 'AgentPetHook.exe', 'AgentPetSetup.exe', 'AgentPetMcp.exe') {
+foreach ($exe in 'AgentDesktopPet.exe', 'AgentPetHook.exe', 'AgentPetSetup.exe', 'AgentPetMcp.exe', 'AgentPetTaskHost.exe') {
     Copy-Item (Join-Path $PSScriptRoot "bin\$exe") $stage
 }
 

@@ -391,10 +391,20 @@ namespace AgentPet.Core
         /// </summary>
         public static string FindExtensionRoot(string prefix, string startDir)
         {
+            var all = FindExtensionRoots(prefix, startDir);
+            return all.Count > 0 ? all[all.Count - 1] : null;
+        }
+
+        /// <summary>
+        /// Every extension pack "&lt;prefix&gt;vN…" with a manifest.extension.json (nearest parent that has any), oldest
+        /// first, so they can all be applied in order (v5 第二阶段增补, then v6 上下行走增补, ...).
+        /// </summary>
+        public static List<string> FindExtensionRoots(string prefix, string startDir)
+        {
+            var found = new List<KeyValuePair<int, string>>();
             var d = new DirectoryInfo(startDir);
-            while (d != null)
+            while (d != null && found.Count == 0)
             {
-                int best = -1; string bestDir = null;
                 try
                 {
                     foreach (var sub in d.GetDirectories(prefix + "v*"))
@@ -404,14 +414,16 @@ namespace AgentPet.Core
                         while (len < rest.Length && char.IsDigit(rest[len])) len++;
                         int n;
                         if (len == 0 || !int.TryParse(rest.Substring(0, len), out n)) continue;
-                        if (n > best && File.Exists(Path.Combine(sub.FullName, ExtensionManifest))) { best = n; bestDir = sub.FullName; }
+                        if (File.Exists(Path.Combine(sub.FullName, ExtensionManifest))) found.Add(new KeyValuePair<int, string>(n, sub.FullName));
                     }
                 }
                 catch (Exception) { }
-                if (bestDir != null) return bestDir;
                 d = d.Parent;
             }
-            return null;
+            found.Sort((a, b) => a.Key != b.Key ? a.Key.CompareTo(b.Key) : string.CompareOrdinal(a.Value, b.Value));
+            var r = new List<string>();
+            foreach (var kv in found) r.Add(kv.Value);
+            return r;
         }
 
         public static int VersionOfFolder(string root)

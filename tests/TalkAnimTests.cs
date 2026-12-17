@@ -56,11 +56,49 @@ namespace AgentPet.Tests
             finally { try { Directory.Delete(root, true); } catch (Exception) { } }
         }
 
+        public static void TestAllExtensionPacksAreFoundOldestFirst()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "agentpet_ext_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(root, "角色动作素材_v4"));
+                foreach (var name in new[] { "角色动作素材_v6_上下行走增补", "角色动作素材_v5_第二阶段增补" })
+                {
+                    Directory.CreateDirectory(Path.Combine(root, name));
+                    File.WriteAllText(Path.Combine(root, name, AssetCatalog.ExtensionManifest), "{}");
+                }
+                Directory.CreateDirectory(Path.Combine(root, "角色动作素材_v7_没有清单"));
+                var all = AssetCatalog.FindExtensionRoots("角色动作素材_", Path.Combine(root, "角色动作素材_v4"));
+                Assert.Equal(2, all.Count, "both packs with a manifest");
+                Assert.True(all[0].EndsWith("v5_第二阶段增补") && all[1].EndsWith("v6_上下行走增补"), "oldest first: " + string.Join(", ", all));
+                Assert.True(AssetCatalog.FindExtensionRoot("角色动作素材_", Path.Combine(root, "角色动作素材_v4")).EndsWith("v6_上下行走增补"), "newest");
+            }
+            finally { try { Directory.Delete(root, true); } catch (Exception) { } }
+        }
+
+        public static void TestRealUpDownWalksLoad()
+        {
+            var v4 = AssetCatalog.FindAssetRoot(null, AppDomain.CurrentDomain.BaseDirectory);
+            if (v4 == null) return;
+            var cat = AssetCatalog.Load(v4);
+            foreach (var ext in AssetCatalog.FindExtensionRoots("角色动作素材_", Path.GetDirectoryName(v4))) cat.ApplyPatch(ext, AssetCatalog.ExtensionManifest);
+            if (!cat.HasAnimation("claude", "walk_up")) return;   // v6 pack not present
+            foreach (var c in new[] { "claude", "codex", "deepseek", "gemini" })
+                foreach (var a in new[] { "walk_up", "walk_down" })
+                {
+                    Assert.True(cat.HasAnimation(c, a), c + " has " + a);
+                    var info = cat.GetAnimation(c, a);
+                    Assert.True(info.FrameCount == 8 && info.Loop, c + " " + a + " loops 8 frames");
+                    Assert.True(info.MatchSizeOf != null, c + " " + a + " fitted to the base size");
+                }
+            Assert.True(cat.HasAnimation("claude", "speaking") && cat.HasAnimation("claude", "walk_left"), "v5 additions and base walks kept");
+        }
+
         public static void TestRealExtensionAddsTalkAnimations()
         {
             var v4 = AssetCatalog.FindAssetRoot(null, AppDomain.CurrentDomain.BaseDirectory);
             if (v4 == null) return;
-            var ext = AssetCatalog.FindExtensionRoot("角色动作素材_", Path.GetDirectoryName(v4));
+            var ext = AssetCatalog.FindExtensionRoots("角色动作素材_", Path.GetDirectoryName(v4)).Find(p => p.Contains("v5_"));
             if (ext == null) return;
             var cat = AssetCatalog.Load(v4);
             int n = cat.ApplyPatch(ext, AssetCatalog.ExtensionManifest);

@@ -70,6 +70,23 @@ namespace AgentPet.Core
             if (Math.Abs(dx) < FacingSlackPx) return current == 0 ? 1 : current;
             return dx < 0 ? -1 : 1;
         }
+
+        /// <summary>A walk turns to walk_up / walk_down once its vertical part is this many times the horizontal one…</summary>
+        public const double VerticalEnter = 1.25;
+        /// <summary>…and stays vertical (while re-aiming, e.g. following the mouse) down to this ratio, so it doesn't flicker.</summary>
+        public const double VerticalStay = 0.8;
+
+        /// <summary>
+        /// Up/down heading for a move of (dx, dy): -1 = walk_up (back view), +1 = walk_down (front view), 0 = a side walk.
+        /// Steep moves go vertical; moves within <see cref="FacingSlackPx"/> keep <paramref name="current"/>.
+        /// </summary>
+        public static int Vertical(double dx, double dy, int current)
+        {
+            if (Math.Abs(dx) < FacingSlackPx && Math.Abs(dy) < FacingSlackPx) return current;
+            double ratio = current != 0 ? VerticalStay : VerticalEnter;
+            if (Math.Abs(dy) > Math.Abs(dx) * ratio) return dy < 0 ? -1 : 1;
+            return 0;
+        }
     }
 
     /// <summary>How pets move on their own: stay put, wander around, or follow the mouse.</summary>
@@ -386,7 +403,11 @@ namespace AgentPet.Core
             return Math.Abs(a.CenterX - b.CenterX) <= NearWidths * w && Math.Abs(a.Bottom - b.Bottom) <= w;
         }
 
-        /// <summary>Scripts built only from idle_look, idle_bounce, a short turn and bubbles (no high-five frames).</summary>
+        /// <summary>
+        /// Scripts from idle_bounce, a short turn, bubbles and, for a greeting, interact_wave toward each other
+        /// (a character without the wave shows its own animation under the bubble). The app may turn a greeting
+        /// into a high-five instead (<see cref="HighFive"/>).
+        /// </summary>
         public static InteractionPlan BuildPlan(PairRule rule, PetSnapshot first, PetSnapshot second)
         {
             int toSecond = second.CenterX >= first.CenterX ? 1 : -1;
@@ -404,11 +425,12 @@ namespace AgentPet.Core
                     p.BeatsA.Add(new Beat { AtMs = 900, DurationMs = 1500, Anim = "idle_bounce" });
                     p.BeatsB.Add(new Beat { AtMs = 400, DurationMs = 1200, Face = -toSecond, Bubble = "辛苦啦～", BubbleMs = 2000 });
                     break;
-                default: // IdleGreeting
-                    p.BeatsA.Add(new Beat { AtMs = 0, DurationMs = 1500, Face = toSecond, Bubble = "嗨～", BubbleMs = 1800 });
-                    p.BeatsA.Add(new Beat { AtMs = 2000, DurationMs = 1400, Anim = "idle_bounce" });
-                    p.BeatsB.Add(new Beat { AtMs = 300, DurationMs = 1200, Anim = "idle_look" });
-                    p.BeatsB.Add(new Beat { AtMs = 1500, DurationMs = 1200, Face = -toSecond, Bubble = "你好呀！", BubbleMs = 1800 });
+                default: // IdleGreeting: A waves at B, B notices and waves back
+                    p.BeatsA.Add(new Beat { AtMs = 0, DurationMs = 500, Face = toSecond });
+                    p.BeatsA.Add(HighFive.Wave(500, toSecond, "嗨～"));
+                    p.BeatsA.Add(new Beat { AtMs = 2600, DurationMs = 1000, Anim = "idle_bounce" });
+                    p.BeatsB.Add(new Beat { AtMs = 600, DurationMs = 700, Face = -toSecond });
+                    p.BeatsB.Add(HighFive.Wave(1300, -toSecond, "你好呀！"));
                     break;
             }
             return p;

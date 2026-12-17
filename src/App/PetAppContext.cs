@@ -114,6 +114,14 @@ namespace AgentPet.App
                 var type = RemoteCommands.AgentOrder[code - RemoteCommands.InputBoxBase];
                 foreach (var p in _pets.Values.Where(p => p.Instance.AgentType == type && !p.Instance.Simulated).ToList()) TryInputBox(p, true);
             }
+            else if (code >= RemoteCommands.HighFiveBase && code < RemoteCommands.HighFiveBase + RemoteCommands.AgentOrder.Length)
+            {
+                var type = RemoteCommands.AgentOrder[code - RemoteCommands.HighFiveBase];
+                var me = _pets.Values.Where(p => p.Instance.AgentType == type && p.Visible).OrderByDescending(p => p.Instance.Simulated).FirstOrDefault();
+                var other = me == null ? null : _pets.Values.Where(p => p != me && p.Visible && !p.IsClosing && !p.IsBusy && p.Status == PetStatus.Running)
+                    .OrderBy(p => Math.Abs(p.Left - me.Left) + Math.Abs(p.Top - me.Top)).FirstOrDefault();
+                if (me != null && other != null && !TryHighFive(me, other, "menu")) Log.Info("high five command: " + type + " can't go now");
+            }
         }
 
         // ---------------- process monitor ----------------
@@ -130,7 +138,7 @@ namespace AgentPet.App
                 if (_ourChildren.TryGetValue(key, out ours)) return ours;
                 if (_ourChildren.Count > 500) _ourChildren.Clear();
             }
-            try { ours = ProcessTree.Chain(pid, 24).Skip(1).Any(r => r.Pid == OwnPidValue); } catch (Exception) { ours = false; }
+            try { ours = ProcessTree.Chain(pid, 24).Skip(1).Any(r => r.Pid == OwnPidValue || TaskHostClient.IsHost(r.Pid)); } catch (Exception) { ours = false; }
             lock (_ourChildren) _ourChildren[key] = ours;
             if (ours) Log.Info("ignored agent process started by the chat dialog pid=" + pid);
             return ours;
@@ -367,7 +375,7 @@ namespace AgentPet.App
             if (e.Kind == EventKind.Usage) { OnUsageEvent(e); return; }   // a quota reading, never a state
             if (e.Source == "codex" && !e.Simulated) PokeCodexUsage();
             // Started by our own chat window: the chat connection already reports this session's state.
-            if (!e.Simulated && e.Chain.Any(c => c.Pid == OwnPidValue))
+            if (!e.Simulated && e.Chain.Any(c => c.Pid == OwnPidValue || TaskHostClient.IsHost(c.Pid)))
             {
                 if (_settings.TraceEvents) Log.Info("event from a chat-window session ignored (connector drives it): " + e.Source + "/" + EventName(e));
                 return;
@@ -628,6 +636,7 @@ namespace AgentPet.App
             {
                 PetWindow a, b;
                 if (!_pets.TryGetValue(plan.KeyA, out a) || !_pets.TryGetValue(plan.KeyB, out b)) continue;
+                if (plan.Rule == PairRule.IdleGreeting && _rng.NextDouble() < _settings.HighFiveShare && TryHighFive(a, b, "greeting")) continue;
                 bool okA = a.PlayScript(plan.BeatsA, now);
                 bool okB = b.PlayScript(plan.BeatsB, now);
                 Log.Info("interaction " + plan.Rule + " " + a.Instance.AgentType + "#" + a.Instance.Pid + " & " + b.Instance.AgentType + "#" + b.Instance.Pid
@@ -968,10 +977,76 @@ namespace AgentPet.App
             });
         }
 
+        // ---------------- high five (interact_highfive) ----------------
+        private class HighFiveWalk { public string TargetKey; public long UntilMs; }
+        private readonly Dictionary<string, HighFiveWalk> _highFives = new Dictionary<string, HighFiveWalk>();   // visitor key -> walk
+
+        private bool CanHighFive(PetWindow p) { return _catalog.HasAnimation(p.Character.Id, HighFive.Anim); }
+
+        /// <summary>
+        /// The visitor walks over to stand beside the target (who waits, facing her), then they high-five.
+        /// <paramref name="why"/> is for the log; "menu" ignores the on/off switch.
+        /// </summary>
+        private bool TryHighFive(PetWindow visitor, PetWindow target, string why)
+        {
+            long now = Now;
+            foreach (var k in _highFives.Where(kv => now > kv.Value.UntilMs).Select(kv => kv.Key).ToList()) _highFives.Remove(k);
+            bool menu = why == "menu";
+            if ((!menu && !_settings.InteractionsEnabled) || MotionReduced || visitor == target || !CanHighFive(visitor) || !CanHighFive(target)) return false;
+            if (_highFives.ContainsKey(visitor.Key) || _highFives.Values.Any(h => h.TargetKey == visitor.Key || h.TargetKey == target.Key)) return false;
+            if (target.Status != PetStatus.Running || target.IsBusy || target.IsDragging) return false;
+            if (menu && visitor.InScript && !_boxVisits.ContainsKey(visitor.Key)) { EndVisitOf(visitor, now); visitor.CancelVisit(now); }
+            if (!visitor.CanWander && !(menu && visitor.CanMove)) return false;
+            var area = Placement.FindArea(ToIntRect(target.Bounds), WorkAreas());
+            var spot = HighFive.Spot(visitor.Left, visitor.Width, visitor.Height, target.Left, target.Top, target.Width, target.Height, target.CharPx, area);
+            if (spot == null || !visitor.StartVisit(spot[0], spot[1], now)) { Log.Info("high five skipped " + visitor.Instance.AgentType + " -> " + target.Instance.AgentType + ": no spot / can't walk"); return false; }
+            double dist = Math.Sqrt((spot[0] - visitor.Left) * (spot[0] - visitor.Left) + (spot[1] - visitor.Top) * (spot[1] - visitor.Top));
+            int waitMs = (int)Math.Min(20000, 2500 + dist / Math.Max(60.0, visitor.CharPx * 0.5) * 1000);
+            _highFives[visitor.Key] = new HighFiveWalk { TargetKey = target.Key, UntilMs = now + waitMs + 3000 };
+            int toVisitor = visitor.Left + visitor.Width / 2.0 < target.Left + target.Width / 2.0 ? -1 : 1;
+            target.PlayScript(HighFive.WaitFor(toVisitor, waitMs, dist > target.CharPx ? "过来过来～" : null), now);
+            Log.Info("high five walk " + visitor.Instance.AgentType + "#" + visitor.Instance.Pid + " -> " + target.Instance.AgentType + "#" + target.Instance.Pid + " (" + why + ")");
+            return true;
+        }
+
+        /// <summary>Both play interact_highfive right where they stand: the one on the left as drawn, the right one mirrored.</summary>
+        private void HighFiveNow(PetWindow a, PetWindow b, long now)
+        {
+            bool aLeft = a.Left + a.Width / 2.0 <= b.Left + b.Width / 2.0;
+            var left = aLeft ? a : b; var right = aLeft ? b : a;
+            List<Beat> lb, rb;
+            HighFive.Scripts(HighFive.Calls[_rng.Next(HighFive.Calls.Length)], HighFive.Answers[_rng.Next(HighFive.Answers.Length)], out lb, out rb);
+            left.PlayScript(lb, now);
+            right.PlayScript(rb, now);
+        }
+
+        private bool ArriveHighFive(PetWindow visitor)
+        {
+            HighFiveWalk h;
+            if (!_highFives.TryGetValue(visitor.Key, out h)) return false;
+            _highFives.Remove(visitor.Key);
+            PetWindow target;
+            long now = Now;
+            if (!_pets.TryGetValue(h.TargetKey, out target) || target.Status != PetStatus.Running || target.IsDragging) { visitor.CancelVisit(now); return true; }
+            double gap = Math.Abs((target.Left + target.Width / 2.0) - (visitor.Left + visitor.Width / 2.0));
+            if (Math.Abs(gap - HighFive.Gap * target.CharPx) > target.CharPx * 0.35 || Math.Abs(target.Bottom - visitor.Bottom) > target.CharPx * 0.3)
+            {
+                // The partner wandered off meanwhile: just wave over.
+                int to = target.Left > visitor.Left ? 1 : -1;
+                visitor.PlayScript(new List<Beat> { HighFive.Wave(0, to, "诶，跑掉啦～") }, now);
+                Log.Info("high five missed " + visitor.Instance.AgentType + " -> " + target.Instance.AgentType);
+                return true;
+            }
+            HighFiveNow(visitor, target, now);
+            Log.Info("high five " + visitor.Instance.AgentType + "#" + visitor.Instance.Pid + " & " + target.Instance.AgentType + "#" + target.Instance.Pid);
+            return true;
+        }
+
         private void OnVisitArrived(PetWindow visitor)
         {
             BoxVisit bv;
             if (_boxVisits.TryGetValue(visitor.Key, out bv)) { SitOnBox(visitor, bv); return; }
+            if (ArriveHighFive(visitor)) return;
             VisitState v;
             if (!_visits.TryGetValue(visitor.Key, out v)) return;
             PetWindow target;
@@ -1241,6 +1316,13 @@ namespace AgentPet.App
             _lastBump[pair] = now;
             var wl = walker.Lines.Pick(LineKind.Bump, walker.Character.Id);
             var ol = other.Lines.Pick(LineKind.Bump, other.Character.Id);
+            if (_settings.InteractionsEnabled && !MotionReduced && !other.IsBusy && other.Status == PetStatus.Running && walker.Status == PetStatus.Running
+                && CanHighFive(walker) && CanHighFive(other) && _rng.NextDouble() < _settings.HighFiveShare * 0.8)
+            {
+                HighFiveNow(walker, other, now);
+                Log.Info("bump high five " + walker.Instance.AgentType + "#" + walker.Instance.Pid + " & " + other.Instance.AgentType + "#" + other.Instance.Pid);
+                return;
+            }
             if (_settings.InteractionsEnabled && !MotionReduced)
             {
                 var plan = InteractionCoordinator.BuildBump(walker.Key, walker.Left + walker.Width / 2.0,
@@ -1468,7 +1550,7 @@ namespace AgentPet.App
             m.Items.Add("立即重新扫描 Agent", null, (s, e) => ThreadPool.QueueUserWorkItem(_ => { _scanner.ForceRefreshEvery = TimeSpan.Zero; ScanInBackground(); _scanner.ForceRefreshEvery = TimeSpan.FromSeconds(30); }));
             m.Items.Add("打开设置文件夹", null, (s, e) => Process.Start("explorer.exe", "\"" + Path.GetDirectoryName(_settingsPath) + "\""));
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add("退出", null, (s, e) => ExitApp());
+            m.Items.Add("退出", null, (s, e) => { if (_chat == null || _chat.IsDisposed || _chat.ConfirmExitWhileBusy()) ExitApp(); });
         }
 
         private ToolStripMenuItem BuildIdleMenu()
@@ -1625,6 +1707,22 @@ namespace AgentPet.App
                 sit.Enabled = pet.CanWander;
                 m.Items.Add(sit);
             }
+            var others = _pets.Values.Where(o => o != pet && o.Visible && !o.IsClosing).ToList();
+            if (others.Count > 0 && CanHighFive(pet))
+            {
+                var five = new ToolStripMenuItem("去和…击掌");
+                foreach (var o in others)
+                {
+                    var other = o;
+                    var item = new ToolStripMenuItem(other.Character.Id + (other.Instance.Simulated ? "（模拟）" : ""), null, (s, e) =>
+                    {
+                        if (!TryHighFive(pet, other, "menu")) pet.Say("现在过不去～", Now, 2000);
+                    });
+                    item.Enabled = CanHighFive(other) && other.Status == PetStatus.Running && !other.IsBusy;
+                    five.DropDownItems.Add(item);
+                }
+                m.Items.Add(five);
+            }
             m.Items.Add("隐藏全部角色", null, (s, e) => SetAllHidden(true));
             if (pet.Instance.Simulated && avatar != null && avatar.Members.Count > 0)
             {
@@ -1723,10 +1821,11 @@ namespace AgentPet.App
         {
             if (_chat == null || _chat.IsDisposed)
             {
-                _chat = new ChatForm(_settings, SaveSettings, new ChatStore(ChatStore.DefaultPath()));
+                _chat = new ChatForm(_settings, SaveSettings, new ChatStore(ChatStore.DefaultPath()), TaskWire.KeyFor(_settingsPath), Path.GetDirectoryName(_settingsPath));
                 _chat.PetState += OnChatState;
                 _chat.Mention += OnChatMention;
                 _chat.Speak = OnChatSpeak;
+                _chat.WorkingAnimation = ChatWorkingAnimation;
                 var h = _chat.Handle;   // create it now so status checks can report back while it is hidden
             }
         }
@@ -1799,6 +1898,19 @@ namespace AgentPet.App
             }
             if (pet != null && (pet.IsClosing || !pet.Visible)) pet = null;
             return pet;
+        }
+
+        /// <summary>Her typing animation for the dialog card: the character on the desktop for this target, else its usual one.</summary>
+        private AnimationInfo ChatWorkingAnimation(ChatTarget target)
+        {
+            var pet = PetForChat(target, null, null);
+            string charId = pet != null ? pet.Character.Id : null;
+            if (charId == null)
+            {
+                var role = _hub.RoleOf(target.Id) ?? target.Id;
+                if (!_settings.CharacterMap.TryGetValue(role, out charId)) charId = role;
+            }
+            return _catalog.HasAnimation(charId, "working") ? _catalog.GetAnimation(charId, "working") : null;
         }
 
         private void OnChatMention(ChatTarget target, string model, bool sent)

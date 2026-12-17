@@ -5,12 +5,12 @@ namespace AgentPet.App
 {
     /// <summary>
     /// Lets a second launch (or a script) talk to the running pet:
-    ///   AgentDesktopPet.exe --show | --hide | --exit | --simulate codex | --dismiss-simulated | --input-box claude
+    ///   AgentDesktopPet.exe --show | --hide | --exit | --simulate codex | --dismiss-simulated | --input-box claude | --high-five codex
     /// Uses a registered window message broadcast; carries only a small command code.
     /// </summary>
     internal static class RemoteCommands
     {
-        public const int Show = 1, Exit = 2, Hide = 3, Chat = 4, DismissSimulated = 20, SimulateBase = 10, InputBoxBase = 30;
+        public const int Show = 1, Exit = 2, Hide = 3, Chat = 4, DismissSimulated = 20, SimulateBase = 10, InputBoxBase = 30, HighFiveBase = 40;
         public static readonly string[] AgentOrder = { "claude", "codex", "deepseek", "gemini", "antigravity" };
         public static readonly uint Message = Native.RegisterWindowMessage("AgentDesktopPet.Command.v1");
 
@@ -31,6 +31,13 @@ namespace AgentPet.App
                         {
                             int bi = Array.IndexOf(AgentOrder, args[i + 1].ToLowerInvariant());
                             if (bi >= 0) return InputBoxBase + bi;
+                        }
+                        break;
+                    case "--high-five":   // --high-five codex: that pet walks to the nearest other pet and high-fives
+                        if (i + 1 < args.Length)
+                        {
+                            int hi = Array.IndexOf(AgentOrder, args[i + 1].ToLowerInvariant());
+                            if (hi >= 0) return HighFiveBase + hi;
                         }
                         break;
                     case "--simulate":
