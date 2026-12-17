@@ -12,7 +12,14 @@ namespace AgentPet.App
     {
         public const int Show = 1, Exit = 2, Hide = 3, Chat = 4, DismissSimulated = 20, SimulateBase = 10, InputBoxBase = 30, HighFiveBase = 40, PushIconBase = 50, OpenIconBase = 60, TalkNow = 70;
         public static readonly string[] AgentOrder = { "claude", "codex", "deepseek", "gemini", "antigravity" };
-        public static readonly uint Message = Native.RegisterWindowMessage("AgentDesktopPet.Command.v1");
+        public static uint Message = Native.RegisterWindowMessage("AgentDesktopPet.Command.v1");
+
+        /// <summary>An instance started with its own --settings file (a test instance) gets its own channel, so commands meant for it never reach your pets.</summary>
+        public static void UseChannelFor(string settingsPath)
+        {
+            if (string.Equals(settingsPath, AgentPet.Core.SettingsStore.DefaultPath(), StringComparison.OrdinalIgnoreCase)) return;
+            Message = Native.RegisterWindowMessage("AgentDesktopPet.Command.v1." + AgentPet.Core.TaskWire.KeyFor(settingsPath));
+        }
 
         /// <summary>Returns the command code for the given args, or 0 when there is none.</summary>
         public static int Parse(string[] args)

@@ -22,6 +22,7 @@ namespace AgentPet.App
             bool restart = false;
             using (var mutex = new Mutex(true, "AgentDesktopPet.SingleInstance." + settingsPath.ToLowerInvariant().GetHashCode(), out createdNew))
             {
+                RemoteCommands.UseChannelFor(settingsPath);
                 int command = RemoteCommands.Parse(args);
                 if (!createdNew)
                 {

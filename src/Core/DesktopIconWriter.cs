@@ -89,6 +89,7 @@ namespace AgentPet.Core
                     if (hr != 0) return new MoveResult { Error = "Explorer 拒绝移动（0x" + hr.ToString("X8") + "）" };
                     DesktopIcons.POINT after;
                     if (fv2.GetItemPosition(found, out after) != 0) return new MoveResult { Error = "移动后读不到位置" };
+                    Repaint(sv);   // Explorer moves the item at once but draws it there only later: make it draw now
                     return new MoveResult { Ok = true, X = after.X, Y = after.Y };
                 }
                 finally { Marshal.FreeCoTaskMem(found); }
@@ -119,6 +120,32 @@ namespace AgentPet.Core
             }
             catch (Exception ex) { return ex.Message; }
         }
+
+        /// <summary>Invalidates the desktop icon list so the moved icon is drawn at its new place right away (asynchronous: never waits on Explorer).</summary>
+        private static void Repaint(DesktopIcons.IShellView sv)
+        {
+            try
+            {
+                IntPtr defView;
+                sv.GetWindow(out defView);
+                var lv = FindWindowEx(defView, IntPtr.Zero, "SysListView32", null);
+                if (lv == IntPtr.Zero) return;
+                // The desktop switches its icon list's drawing off while it positions an item and only turns it back on
+                // much later (so a push showed nothing, then a jump). Turning it back on right away lets the icon glide
+                // with her hands; the timeout keeps a busy Explorer from ever stalling the pets.
+                UIntPtr res;
+                SendMessageTimeout(lv, WM_SETREDRAW, new UIntPtr(1), IntPtr.Zero, SMTO_ABORTIFHUNG, 200, out res);
+                RedrawWindow(lv, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ERASE);
+            }
+            catch (Exception) { }
+        }
+
+        private const uint RDW_INVALIDATE = 0x1, RDW_ERASE = 0x4;
+        private const int WM_SETREDRAW = 0x000B;
+        private const uint SMTO_ABORTIFHUNG = 0x2;
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, int msg, UIntPtr wParam, IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr rgn, uint flags);
 
         private const uint SVSI_POSITIONITEM = 0x80;
     }

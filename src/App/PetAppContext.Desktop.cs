@@ -162,6 +162,7 @@ namespace AgentPet.App
             }
             run.Last = new[] { r.X, r.Y };
             _journal.Step(run.Record, r.X, r.Y, DateTime.UtcNow, false);
+            if (_settings.TraceEvents) Log.Info("push step want " + viewX + " got " + r.X + "," + r.Y + " pet x=" + pet.Left);
             return true;
         }
 
