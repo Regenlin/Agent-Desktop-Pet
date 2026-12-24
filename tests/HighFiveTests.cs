@@ -60,6 +60,23 @@ namespace AgentPet.Tests
             Assert.True(p.BeatsA.First(x => x.Anim == HighFive.WaveAnim).Mirror, "greeter on the right mirrors");
         }
 
+        public static void TestMenuOnlyRefusesWhenItReallyCant()
+        {
+            foreach (var s in new[] { PetStatus.Running, PetStatus.Thinking, PetStatus.Working, PetStatus.Done })
+                Assert.True(HighFive.MenuBlock(s, false) == null, s + " can be picked");
+            Assert.True(HighFive.MenuBlock(PetStatus.Waiting, false) != null, "waiting for you: no");
+            Assert.True(HighFive.MenuBlock(PetStatus.Error, false) != null, "error: no");
+            Assert.True(HighFive.MenuBlock(PetStatus.Running, true) != null, "held: no");
+        }
+
+        public static void TestTheIdleOneWalks()
+        {
+            Assert.Equal(1, HighFive.WhoWalks(PetStatus.Running, PetStatus.Working), "the asked one goes to the worker");
+            Assert.Equal(1, HighFive.WhoWalks(PetStatus.Running, PetStatus.Running), "both free: the asked one goes");
+            Assert.Equal(2, HighFive.WhoWalks(PetStatus.Working, PetStatus.Running), "she works: the other comes over");
+            Assert.Equal(0, HighFive.WhoWalks(PetStatus.Working, PetStatus.Thinking), "both at work");
+        }
+
         public static void TestHighFiveShareDefaultsAndClamps()
         {
             Assert.Near(0.5, new PetSettings().HighFiveShare, 1e-9, "half of the greetings");

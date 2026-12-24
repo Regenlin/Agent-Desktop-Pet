@@ -120,7 +120,7 @@ namespace AgentPet.App
             {
                 var type = RemoteCommands.AgentOrder[code - RemoteCommands.HighFiveBase];
                 var me = _pets.Values.Where(p => p.Instance.AgentType == type && p.Visible).OrderByDescending(p => p.Instance.Simulated).FirstOrDefault();
-                var other = me == null ? null : _pets.Values.Where(p => p != me && p.Visible && !p.IsClosing && !p.IsBusy && p.Status == PetStatus.Running)
+                var other = me == null ? null : _pets.Values.Where(p => p != me && p.Visible && !p.IsClosing && HighFive.MenuBlock(p.Status, p.Unavailable) == null && HighFive.WhoWalks(me.Status, p.Status) != 0)
                     .OrderBy(p => Math.Abs(p.Left - me.Left) + Math.Abs(p.Top - me.Top)).FirstOrDefault();
                 if (me != null && other != null && !TryHighFive(me, other, "menu")) Log.Info("high five command: " + type + " can't go now");
             }
@@ -586,6 +586,7 @@ namespace AgentPet.App
                 ValidateVisits(now);
                 ValidateBoxVisits(now);
                 WatchAgentWindows(now);
+                WatchClaudeWindow(now);
                 // Right after a task finishes (and after the pair rules had their chance), maybe visit the icon.
                 foreach (var pet in _pets.Values)
                 {
@@ -893,6 +894,49 @@ namespace AgentPet.App
             foreach (var k in _windowWatch.Keys.Where(k => !_pets.ContainsKey(k)).ToList()) _windowWatch.Remove(k);
         }
 
+        // ---------------- the Claude window's running marks (work in the cloud never reaches the hooks) ----------------
+        private class WindowStatus { public readonly WindowActivity Activity = new WindowActivity(); public long NextMs, ScanStartMs; public bool Scanning; }
+        private readonly Dictionary<string, WindowStatus> _windowStatus = new Dictionary<string, WindowStatus>();
+        private const int WindowScanMs = 2000, WindowScanStuckMs = 15000;
+
+        private void WatchClaudeWindow(long now)
+        {
+            foreach (var pet in _pets.Values.ToList())
+            {
+                if (pet.Instance.Simulated || pet.Instance.AgentType != "claude" || pet.Instance.Pid <= 0) continue;
+                WindowStatus s;
+                if (!_windowStatus.TryGetValue(pet.Key, out s)) _windowStatus[pet.Key] = s = new WindowStatus();
+                if (now < s.NextMs) continue;
+                s.NextMs = now + WindowScanMs;
+                if (s.Scanning)
+                {
+                    if (now - s.ScanStartMs > WindowScanStuckMs) OnWindowMark(pet, s, false);   // the app hangs: don't keep an old state
+                    continue;
+                }
+                WindowWatch w;
+                IntRect wr;
+                var h = _settings.ClaudeWindowStatus && _windowWatch.TryGetValue(pet.Key, out w) && w.Pids != null ? AgentWindows.MainWindow(w.Pids, out wr) : IntPtr.Zero;
+                if (h == IntPtr.Zero) { OnWindowMark(pet, s, false); continue; }
+                s.Scanning = true; s.ScanStartMs = now;
+                var p = pet; var st = s;
+                AgentWindows.ScanRunningAsync(h, mark =>
+                {
+                    if (_exiting || !_invoker.IsHandleCreated) return;
+                    try { _invoker.BeginInvoke((Action)(() => { st.Scanning = false; OnWindowMark(p, st, mark == true); })); }
+                    catch (InvalidOperationException) { }
+                });
+            }
+            foreach (var k in _windowStatus.Keys.Where(k => !_pets.ContainsKey(k)).ToList()) _windowStatus.Remove(k);
+        }
+
+        private void OnWindowMark(PetWindow pet, WindowStatus s, bool mark)
+        {
+            PetWindow live;
+            if (_exiting || !_pets.TryGetValue(pet.Key, out live) || live != pet) return;
+            var kind = s.Activity.Update(Now, mark && _settings.ClaudeWindowStatus, pet.Board.BusyOrRecent(WindowActivity.Session, DateTime.UtcNow, WindowActivity.HookGrace));
+            if (kind != null) ApplyEvent(pet, kind.Value, WindowActivity.Session, false, "window");
+        }
+
         private void SitOnBox(PetWindow pet, BoxVisit v)
         {
             // Peeking pose: breathing, now and then looking around (upper body only shows above the box).
@@ -996,14 +1040,14 @@ namespace AgentPet.App
         }
 
         // ---------------- high five (interact_highfive) ----------------
-        private class HighFiveWalk { public string TargetKey; public long UntilMs; }
+        private class HighFiveWalk { public string TargetKey; public long UntilMs; public bool Menu; }
         private readonly Dictionary<string, HighFiveWalk> _highFives = new Dictionary<string, HighFiveWalk>();   // visitor key -> walk
 
         private bool CanHighFive(PetWindow p) { return _catalog.HasAnimation(p.Character.Id, HighFive.Anim); }
 
         /// <summary>
         /// The visitor walks over to stand beside the target (who waits, facing her), then they high-five.
-        /// <paramref name="why"/> is for the log; "menu" ignores the on/off switch.
+        /// <paramref name="why"/> is for the log; "menu" ignores the on/off switch and interrupts what they do on their own.
         /// </summary>
         private bool TryHighFive(PetWindow visitor, PetWindow target, string why)
         {
@@ -1011,20 +1055,46 @@ namespace AgentPet.App
             foreach (var k in _highFives.Where(kv => now > kv.Value.UntilMs).Select(kv => kv.Key).ToList()) _highFives.Remove(k);
             bool menu = why == "menu";
             if ((!menu && !_settings.InteractionsEnabled) || MotionReduced || visitor == target || !CanHighFive(visitor) || !CanHighFive(target)) return false;
-            if (_highFives.ContainsKey(visitor.Key) || _highFives.Values.Any(h => h.TargetKey == visitor.Key || h.TargetKey == target.Key)) return false;
-            if (target.Status != PetStatus.Running || target.IsBusy || target.IsDragging) return false;
-            if (menu && visitor.InScript && !_boxVisits.ContainsKey(visitor.Key)) { EndVisitOf(visitor, now); visitor.CancelVisit(now); }
-            if (!visitor.CanWander && !(menu && visitor.CanMove)) return false;
+            if (menu)
+            {
+                if (HighFive.MenuBlock(visitor.Status, visitor.Unavailable) != null || HighFive.MenuBlock(target.Status, target.Unavailable) != null) return false;
+                int who = HighFive.WhoWalks(visitor.Status, target.Status);
+                if (who == 0) return false;
+                if (who == 2) { var t = visitor; visitor = target; target = t; }
+                FreeForHighFive(visitor, now);
+                FreeForHighFive(target, now);
+            }
+            else
+            {
+                if (_highFives.ContainsKey(visitor.Key) || _highFives.Values.Any(h => h.TargetKey == visitor.Key || h.TargetKey == target.Key)) return false;
+                if (target.Status != PetStatus.Running || target.IsBusy || target.IsDragging) return false;
+            }
+            if (!(menu ? visitor.CanMove : visitor.CanWander)) return false;
             var area = Placement.FindArea(ToIntRect(target.Bounds), WorkAreas());
             var spot = HighFive.Spot(visitor.Left, visitor.Width, visitor.Height, target.Left, target.Top, target.Width, target.Height, target.CharPx, area);
-            if (spot == null || !visitor.StartVisit(spot[0], spot[1], now)) { Log.Info("high five skipped " + visitor.Instance.AgentType + " -> " + target.Instance.AgentType + ": no spot / can't walk"); return false; }
+            if (spot == null || !visitor.StartVisit(spot[0], spot[1], now, menu)) { Log.Info("high five skipped " + visitor.Instance.AgentType + " -> " + target.Instance.AgentType + ": no spot / can't walk"); return false; }
             double dist = Math.Sqrt((spot[0] - visitor.Left) * (spot[0] - visitor.Left) + (spot[1] - visitor.Top) * (spot[1] - visitor.Top));
             int waitMs = (int)Math.Min(20000, 2500 + dist / Math.Max(60.0, visitor.CharPx * 0.5) * 1000);
-            _highFives[visitor.Key] = new HighFiveWalk { TargetKey = target.Key, UntilMs = now + waitMs + 3000 };
+            _highFives[visitor.Key] = new HighFiveWalk { TargetKey = target.Key, UntilMs = now + waitMs + 3000, Menu = menu };
             int toVisitor = visitor.Left + visitor.Width / 2.0 < target.Left + target.Width / 2.0 ? -1 : 1;
-            target.PlayScript(HighFive.WaitFor(toVisitor, waitMs, dist > target.CharPx ? "过来过来～" : null), now);
+            if (target.Status == PetStatus.Running)   // at work she stays put anyway and keeps working until the clap
+                target.PlayScript(HighFive.WaitFor(toVisitor, waitMs, dist > target.CharPx ? "过来过来～" : null), now);
             Log.Info("high five walk " + visitor.Instance.AgentType + "#" + visitor.Instance.Pid + " -> " + target.Instance.AgentType + "#" + target.Instance.Pid + " (" + why + ")");
             return true;
+        }
+
+        /// <summary>You picked her in the menu: end her peek, visit, trip, walk, nap or an earlier high-five first.</summary>
+        private void FreeForHighFive(PetWindow p, long now)
+        {
+            foreach (var kv in _highFives.Where(kv => kv.Key == p.Key || kv.Value.TargetKey == p.Key).ToList())
+            {
+                _highFives.Remove(kv.Key);
+                PetWindow other;
+                if (_pets.TryGetValue(kv.Key == p.Key ? kv.Value.TargetKey : kv.Key, out other)) other.CancelVisit(now);
+            }
+            if (_boxVisits.ContainsKey(p.Key)) EndBoxVisit(p, "high five");
+            EndVisitOf(p, now);
+            p.FreeUp(now);
         }
 
         /// <summary>Both play interact_highfive right where they stand: the one on the left as drawn, the right one mirrored.</summary>
@@ -1045,7 +1115,8 @@ namespace AgentPet.App
             _highFives.Remove(visitor.Key);
             PetWindow target;
             long now = Now;
-            if (!_pets.TryGetValue(h.TargetKey, out target) || target.Status != PetStatus.Running || target.IsDragging) { visitor.CancelVisit(now); return true; }
+            if (!_pets.TryGetValue(h.TargetKey, out target) || target.IsDragging
+                || (h.Menu ? HighFive.MenuBlock(target.Status, target.Unavailable) != null : target.Status != PetStatus.Running)) { visitor.CancelVisit(now); return true; }
             double gap = Math.Abs((target.Left + target.Width / 2.0) - (visitor.Left + visitor.Width / 2.0));
             if (Math.Abs(gap - HighFive.Gap * target.CharPx) > target.CharPx * 0.35 || Math.Abs(target.Bottom - visitor.Bottom) > target.CharPx * 0.3)
             {
@@ -1413,6 +1484,9 @@ namespace AgentPet.App
             var auto = new ToolStripMenuItem("打开 Agent 窗口 " + _settings.InputBoxAutoSeconds + " 秒后，" + (int)Math.Round(_settings.InputBoxAutoChance * 100) + "% 过来趴着", null, (s, e) => { _settings.InputBoxAutoEnabled = !_settings.InputBoxAutoEnabled; SaveSettings(); });
             auto.Checked = _settings.InputBoxAutoEnabled;
             m.DropDownItems.Add(auto);
+            var cw = new ToolStripMenuItem("看 Claude 窗口的“运行中”标志（云端任务也能显示）", null, (s, e) => { _settings.ClaudeWindowStatus = !_settings.ClaudeWindowStatus; SaveSettings(); });
+            cw.Checked = _settings.ClaudeWindowStatus;
+            m.DropDownItems.Add(cw);
             var dz = new ToolStripMenuItem("摇晕反馈（拎着左右晃会晕）", null, (s, e) => { _settings.ShakeDizzyEnabled = !_settings.ShakeDizzyEnabled; SaveSettings(); });
             dz.Checked = _settings.ShakeDizzyEnabled;
             m.DropDownItems.Add(dz);
@@ -1736,14 +1810,21 @@ namespace AgentPet.App
             if (others.Count > 0 && CanHighFive(pet))
             {
                 var five = new ToolStripMenuItem("去和…击掌");
+                var mine = HighFive.MenuBlock(pet.Status, pet.Unavailable);
                 foreach (var o in others)
                 {
                     var other = o;
-                    var item = new ToolStripMenuItem(other.Character.Id + (other.Instance.Simulated ? "（模拟）" : ""), null, (s, e) =>
+                    // Greyed only when it really can't happen, and then the entry says why.
+                    var block = mine != null ? "她" + mine : HighFive.MenuBlock(other.Status, other.Unavailable);
+                    if (block == null && !CanHighFive(other)) block = "没有击掌动作";
+                    if (block == null && HighFive.WhoWalks(pet.Status, other.Status) == 0) block = "两个都在忙";
+                    if (block == null && _settings.LockPosition) block = "位置已锁定";
+                    if (block == null && MotionReduced) block = "动作已暂停或减少";
+                    var item = new ToolStripMenuItem(other.Character.Id + (other.Instance.Simulated ? "（模拟）" : "") + (block != null ? "（" + block + "）" : ""), null, (s, e) =>
                     {
                         if (!TryHighFive(pet, other, "menu")) pet.Say("现在过不去～", Now, 2000);
                     });
-                    item.Enabled = CanHighFive(other) && other.Status == PetStatus.Running && !other.IsBusy;
+                    item.Enabled = block == null;
                     five.DropDownItems.Add(item);
                 }
                 m.Items.Add(five);

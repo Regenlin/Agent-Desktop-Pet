@@ -1109,15 +1109,16 @@ namespace AgentPet.App
         public event Action<PetWindow> VisitArrived;
 
         /// <summary>Walks next to a working companion (the app chose the spot); on arrival raises VisitArrived.</summary>
-        public bool StartVisit(double x, double y, long nowMs)
+        /// <param name="asked">You asked for it: also in stay / follow mode.</param>
+        public bool StartVisit(double x, double y, long nowMs, bool asked = false)
         {
-            if (!CanWander || _walking || _trip != null) return false;
+            if (!(asked ? CanMove : CanWander) || _walking || _trip != null) return false;
             _walkArea = AreaProvider != null ? AreaProvider(this) : new IntRect(Left - 1000, Top - 1000, Width + 2000, Height + 2000);
             _walkTX = Math.Max(_walkArea.X, Math.Min(_walkArea.Right - Width, x));
             _walkTY = Math.Max(_walkArea.Y, Math.Min(_walkArea.Bottom - Height, y));
             int dir = Walker.Facing(_walkTX - Left, _walkTY - Top, _lastWalkDir != 0 ? _lastWalkDir : 1);
             if (WalkAnim(dir) == null) return false;
-            _forcedWalk = false;
+            _forcedWalk = asked;
             _visiting = true;
             StartWalk(nowMs, dir);
             if (!_walking) { _visiting = false; return false; }
@@ -1138,6 +1139,15 @@ namespace AgentPet.App
             _visiting = false;
             CancelScript();
             ClearPeek();
+        }
+
+        /// <summary>Drops whatever she is doing on her own (walk, trip, nap, script, peeking) because you asked for something else.</summary>
+        public void FreeUp(long nowMs)
+        {
+            CancelTrip(nowMs, null);
+            StopWalk(nowMs, true);
+            CancelVisit(nowMs);
+            WakeUp(nowMs);
         }
 
         // ---------------- peeking from behind the input box ----------------

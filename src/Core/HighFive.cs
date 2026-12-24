@@ -68,6 +68,24 @@ namespace AgentPet.Core
             return new Beat { AtMs = atMs, DurationMs = 1800, Anim = WaveAnim, Mirror = toPartner < 0, Bubble = bubble, BubbleMs = 1800 };
         }
 
+        /// <summary>
+        /// Why this pet can't be picked for a high-five from the menu right now, or null when she can. Walking,
+        /// napping, peeking, playing or working is no reason: she is called over (or visited at her work).
+        /// </summary>
+        public static string MenuBlock(PetStatus status, bool held)
+        {
+            if (held) return "正被拎着或在预览";
+            if (status == PetStatus.Waiting) return "在等你确认";
+            if (status == PetStatus.Error) return "出错了";
+            return null;
+        }
+
+        /// <summary>Only an idle pet can walk: 1 = the asked one goes, 2 = she is at work so the other comes over, 0 = nobody can.</summary>
+        public static int WhoWalks(PetStatus asked, PetStatus other)
+        {
+            return asked == PetStatus.Running ? 1 : other == PetStatus.Running ? 2 : 0;
+        }
+
         public static readonly string[] Calls = { "来击个掌！", "耶～击掌！", "give me five！", "啪！" };
         public static readonly string[] Answers = { "耶！", "啪～", "好嘞！", "嘿嘿～" };
     }

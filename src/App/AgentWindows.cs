@@ -181,6 +181,38 @@ namespace AgentPet.App
             t.Start();
         }
 
+        /// <summary>
+        /// Whether the window shows a running mark (<see cref="RunningMarks"/>). Reads name and class of its buttons in
+        /// one request, on a background thread; only the yes/no leaves this method (null = couldn't be read).
+        /// </summary>
+        public static void ScanRunningAsync(IntPtr window, Action<bool?> done)
+        {
+            var t = new Thread(() =>
+            {
+                bool? running = null;
+                try
+                {
+                    var cache = new CacheRequest { AutomationElementMode = AutomationElementMode.None, TreeScope = TreeScope.Element };
+                    cache.Add(AutomationElement.NameProperty);
+                    cache.Add(AutomationElement.ClassNameProperty);
+                    var root = AutomationElement.FromHandle(window);
+                    using (cache.Activate())
+                    {
+                        bool any = false;
+                        foreach (AutomationElement e in root.FindAll(TreeScope.Descendants,
+                                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button)))
+                            if (RunningMarks.IsMark(e.Cached.Name, e.Cached.ClassName)) { any = true; break; }
+                        running = any;
+                    }
+                }
+                catch (Exception) { }
+                done(running);
+            });
+            t.IsBackground = true;
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+        }
+
         /// <summary>The foreground window is this window (or one of its owned popups).</summary>
         public static bool IsForeground(IntPtr window)
         {

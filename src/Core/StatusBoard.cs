@@ -99,6 +99,12 @@ namespace AgentPet.Core
             }
         }
 
+        /// <summary>Some session other than <paramref name="exceptKey"/> is active, or had an event within <paramref name="grace"/>.</summary>
+        public bool BusyOrRecent(string exceptKey, DateTime nowUtc, TimeSpan grace)
+        {
+            return _sessions.Any(kv => kv.Key != exceptKey && (Current(kv.Value, nowUtc) != EventKind.Idle || nowUtc - kv.Value.Last < grace));
+        }
+
         public static int Priority(PetStatus s)
         {
             switch (s)

@@ -62,6 +62,8 @@ namespace AgentPet.Core
         /// <summary>Log every status event (source, event name, session id prefix only) for troubleshooting.</summary>
         public bool TraceEvents { get; set; }
         public bool ShakeDizzyGentle { get; set; }
+        /// <summary>Read the running marks in the Claude window, so work in the cloud shows too (<see cref="WindowActivity"/>).</summary>
+        public bool ClaudeWindowStatus { get; set; }
         public int InputBoxAutoSeconds { get; set; }
         public double InputBoxAutoChance { get; set; }
 
@@ -172,6 +174,7 @@ namespace AgentPet.Core
             InputBoxEnabled = true;
             InputBoxShare = 0.3;
             InputBoxAutoEnabled = true;
+            ClaudeWindowStatus = true;
             ShakeDizzyEnabled = true;
             InputBoxAutoSeconds = 20;
             InputBoxAutoChance = 0.6;
